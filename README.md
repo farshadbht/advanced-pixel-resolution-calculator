@@ -1,25 +1,23 @@
 # Advanced Pixel Resolution Calculator
 
-A lightweight, offline Windows desktop utility for calculating image pixel counts and converting resolutions between aspect ratios.
+A lightweight, offline Windows desktop utility for finding image dimensions from a target megapixel size, aspect ratio, and required dimension divisibility.
 
-## Planned features
+## Features
 
+- Enter a target megapixel size (MP)
 - Popular aspect-ratio presets, including landscape, portrait, square, and ultrawide formats
-- Popular resolution presets that update when the selected aspect ratio changes
 - Custom aspect-ratio input
-- Custom width and height input
-- Automatic total-pixel and megapixel calculation
-- Convert a pixel count to the closest integer resolution for another aspect ratio
-- Optional even-dimension rounding for image-processing compatibility
-- Copy calculated resolutions to the clipboard
+- Choose dimension divisibility: 8, 16, 32, or 64
+- Calculates width and height as multiples of the selected divisor
+- Finds a practical resolution close to the requested megapixels while keeping the aspect ratio close
+- Shows actual pixel count, actual megapixels, and the difference from the target
+- Copy calculated resolution to the clipboard
+- Reset controls to defaults
+- Runs offline and does not upload or modify image files
 
 ## Technology
 
-The application is planned in Python with Tkinter for a lightweight desktop interface. The goal is to run offline and require no third-party packages for the core calculator.
-
-## Status
-
-**In development — planning and initial repository setup.**
+Python with Tkinter. The core calculator requires no third-party runtime packages.
 
 ## License
 
