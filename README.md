@@ -2,7 +2,7 @@
 
 A lightweight, offline Windows desktop utility for planning image dimensions and preparing reference images for image-generation workflows.
 
-## Current features (v0.4.2)
+## Current features (v0.5.0)
 
 ### Resolution Calculator
 
@@ -16,7 +16,14 @@ A lightweight, offline Windows desktop utility for planning image dimensions and
 - Copy calculated resolution to the clipboard
 - Reset controls to defaults
 
-### Image Editor — Stage 1: Load and inspect
+### Main application interface
+
+- Two clear workspace buttons: **Resolution Calculator** and **Image Preparation**
+- Light and dark themes
+- Sun/moon button at the top-right of the main window switches the theme immediately
+- Theme applies consistently to the main interface, controls, selection tools, and image preview backgrounds
+
+### Image Preparation — Stage 1: Load and inspect
 
 - Open an image with the Browse image button
 - Drag and drop an image into the original preview area on the packaged Windows build
@@ -26,7 +33,7 @@ A lightweight, offline Windows desktop utility for planning image dimensions and
 - Applies EXIF orientation for correct viewing
 - Never overwrites or changes the original image file
 
-### Image Editor — Stage 2: Resolution and aspect-ratio processing
+### Image Preparation — Stage 2: Resolution and aspect-ratio processing
 
 - Preview the original and processed image side by side
 - Choose a target megapixel size with a preset or custom aspect ratio
@@ -44,22 +51,44 @@ A lightweight, offline Windows desktop utility for planning image dimensions and
 - Processing uses a high-quality Lanczos resize
 - The loaded original image and original file remain unchanged
 
-Selection tools, free-form/polygonal lasso, erasing, and image enhancement will be added in later stages. Stage 2 includes basic single-image PNG/JPEG saving; more advanced export controls can be added later.
+### Image Preparation — Stage 3: Selection tools
+
+- **Rectangular Marquee:** press and drag a rectangle over the original image
+- **Free-form Lasso:** press and drag to outline an irregular area
+- **Polygonal Lasso:** click to add corner points, then use Finish polygon, right-click, or double-click to close the selection
+- Selected regions are highlighted with a translucent overlay
+- Selection size and approximate percentage of the source image are displayed
+- Clear selection to return to using the full image
+- Output generation uses the selected region's bounding area and selection mask
+- Pixels outside an irregular selection become transparent in PNG output; JPEG composites them onto white
+- Selection coordinates map to the original image dimensions, not the scaled preview
+- The original image file remains unchanged
+
+The selection tools currently support one active selection at a time. Adding to/subtracting from selections, selection inversion, feathering, the eraser, and image enhancement are planned for later stages.
 
 ## Technology and dependencies
 
 - Python 3.13 and Tkinter for the desktop interface
-- Pillow for image reading, resizing, and preview rendering
+- Pillow for image reading, drawing masks, resizing, and preview rendering
 - tkinterdnd2 for native file drag-and-drop
 - PyInstaller for creating the Windows executable
+- Python unittest for automated image-processing tests
 
-The Windows GitHub Actions build installs Pillow and tkinterdnd2 on the hosted build runner and bundles them into the executable. No packages need to be installed into your local Python or ComfyUI environment to use the packaged executable.
+The Windows GitHub Actions build installs Pillow and tkinterdnd2 on the hosted build runner, runs the image-processing unit tests, and then bundles the application into a one-file executable. No packages need to be installed into your local Python or ComfyUI environment to use the packaged executable.
 
 For running the source code directly, install the packages listed in `requirements-build.txt` in a separate Python environment. Do not install them into an existing ComfyUI environment.
 
-## Build
+## Build and tests
 
-The repository's GitHub Actions workflow builds a one-file Windows executable when `main.py` or the workflow changes, or when manually triggered. It uses a GitHub-hosted Windows runner.
+The repository's GitHub Actions workflow builds a one-file Windows executable when `main.py`, `requirements-build.txt`, the tests, or the workflow changes, or when manually triggered.
+
+Run the image-processing tests locally in an isolated environment with:
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+The automated workflow runs these tests before creating the Windows executable.
 
 ## License
 
