@@ -575,7 +575,7 @@ class PixelCalculatorApp:
         )
         self.output_ratio_combo.grid(row=1, column=4, sticky="ew", padx=(0, 10))
         self.output_ratio_combo.bind(
-            "<<ComboboxSelected>>", self._toggle_output_custom_ratio
+            "<<ComboboxSelected>>", self._on_output_ratio_selected
         )
 
         ttk.Label(settings_card, text="Custom ratio").grid(row=0, column=5, sticky="w")
@@ -867,6 +867,10 @@ class PixelCalculatorApp:
         self.output_width_entry.configure(state=dimensions_state)
         self.output_height_entry.configure(state=dimensions_state)
         self.output_ratio_combo.configure(state=ratio_state)
+        self._toggle_output_custom_ratio()
+        self._mark_output_settings_dirty()
+
+    def _on_output_ratio_selected(self, _event=None) -> None:
         self._toggle_output_custom_ratio()
         self._mark_output_settings_dirty()
 
