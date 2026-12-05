@@ -1245,17 +1245,26 @@ class PixelCalculatorApp:
 
         self.current_image = loaded_copy
         self.current_image_path = path.resolve()
+        self.preview_zoom = 1.0
         self.selection_mask = None
         self._discard_active_selection_gesture()
         if hasattr(self, "selection_summary") and self.selection_summary is not None:
-            self.selection_summary.set("No selection. The whole source image will be used.")
+            self.selection_summary.set("No selection. Select an area before importing.")
             self.clear_selection_button.configure(state="disabled")
-        self.output_image = None
-        self.output_photo = None
-        self.output_is_current = False
-        self.save_output_button.configure(state="disabled")
-        self._draw_output_placeholder()
-        self.output_summary.set("No output preview generated yet.")
+            self.import_selection_button.configure(state="disabled")
+        if self.image_workflow == "resolution":
+            self.output_image = None
+            self.output_photo = None
+            self.output_is_current = False
+            self.save_output_button.configure(state="disabled")
+            self._draw_output_placeholder()
+            self.output_summary.set("No output preview generated yet.")
+        elif self.edit_canvas_ready:
+            self._redraw_output_preview()
+        else:
+            self.save_output_button.configure(state="disabled")
+            self._draw_output_placeholder()
+            self.output_summary.set("No blank canvas created yet.")
         ratio = Fraction(width, height)
         megapixels = width * height / 1_000_000
         dpi_text = "—"
@@ -1653,28 +1662,36 @@ class PixelCalculatorApp:
         self.current_image = None
         self.current_image_path = None
         self.preview_photo = None
-        self.output_image = None
-        self.output_photo = None
-        self.output_is_current = False
+        self.preview_zoom = 1.0
         self.selection_mask = None
         self._discard_active_selection_gesture()
-        if hasattr(self, "selection_summary") and self.selection_summary is not None:
-            self.selection_summary.set("No selection. The whole source image will be used.")
-        if hasattr(self, "clear_selection_button"):
-            self.clear_selection_button.configure(state="disabled")
-        if hasattr(self, "save_output_button"):
-            self.save_output_button.configure(state="disabled")
+        self.selection_summary.set("No selection. Select an area before importing.")
+        self.clear_selection_button.configure(state="disabled")
+        self.import_selection_button.configure(state="disabled")
         for variable in self.image_info_vars.values():
             variable.set("—")
+
+        if self.image_workflow == "canvas":
+            self.edit_object_image = None
+            self.edit_object_position = (0, 0)
+            self.edit_drag_offset = None
+            if self.edit_canvas_ready:
+                self._redraw_output_preview()
+            else:
+                self._draw_output_placeholder()
+        else:
+            self.output_image = None
+            self.output_photo = None
+            self.output_is_current = False
+            self.save_output_button.configure(state="disabled")
+            self._draw_output_placeholder()
+            self.output_summary.set("No output preview generated yet.")
+
         self._draw_preview_placeholder()
-        self._draw_output_placeholder()
-        self.output_summary.set("No output preview generated yet.")
-        if hasattr(self, "selection_summary") and self.selection_summary is not None:
-            self.selection_summary.set("No selection. The whole source image will be used.")
         self.image_status.set(
-            "Image cleared. The original source file remains unchanged."
+            "Source image cleared. The original file remains unchanged."
             if self.drag_drop_enabled
-            else "Image cleared. Choose Browse image to load another picture."
+            else "Source image cleared. Choose Browse image to load another picture."
         )
 
     def _draw_output_placeholder(self) -> None:
@@ -2018,11 +2035,23 @@ class PixelCalculatorApp:
         )
 
     def _mark_output_settings_dirty(self, _event=None) -> None:
-        if self.output_image is not None:
+        if self.image_workflow == "canvas":
+            if self.edit_canvas_ready:
+                self.edit_canvas_ready = False
+                self.edit_canvas_size = None
+                self.edit_draw_layer = None
+                self.edit_object_image = None
+                self.edit_object_position = (0, 0)
+                self.save_output_button.configure(state="disabled")
+                self.output_summary.set(
+                    "Canvas settings changed. Create a new blank canvas to apply the updated dimensions."
+                )
+                self._draw_output_placeholder()
+        elif self.output_image is not None:
             self.output_is_current = False
             self.save_output_button.configure(state="disabled")
             self.output_summary.set(
-                "Settings changed. The displayed preview is the previous result; generate a new preview to update it."
+                "Settings changed. Generate a new output preview before saving."
             )
 
     def _get_image_output_dimensions(self) -> tuple[int, int]:
@@ -2050,10 +2079,11 @@ class PixelCalculatorApp:
         )
 
     def generate_output_preview(self) -> None:
+        if self.image_workflow != "resolution":
+            return
         if self.current_image is None:
             messagebox.showwarning(
-                "No source image",
-                "Load an image before generating an output preview.",
+                "No source image", "Load an image before generating an output preview."
             )
             return
         if not PIL_AVAILABLE or Image is None:
@@ -2065,9 +2095,11 @@ class PixelCalculatorApp:
 
         try:
             width, height = self._get_image_output_dimensions()
+            # Resolution Change is intentionally a whole-image workflow:
+            # selection masks from Canvas Editing are never used here.
             result = create_image_output(
                 self.current_image, width, height, self.output_fit_mode.get(),
-                selection_mask=self.selection_mask,
+                selection_mask=None,
             )
         except (ValueError, RuntimeError, OSError) as error:
             messagebox.showerror("Could not generate preview", str(error))
@@ -2086,28 +2118,43 @@ class PixelCalculatorApp:
         actual_pixels = width * height
         actual_mp = actual_pixels / 1_000_000
         ratio = Fraction(width, height)
-        selection_note = " • selection applied" if self.selection_mask is not None else ""
         self.output_summary.set(
             f"{width:,} × {height:,} px  •  {actual_mp:.3f} MP  •  "
-            f"{ratio.numerator}:{ratio.denominator}  •  {self.output_fit_mode.get()}{selection_note}"
+            f"{ratio.numerator}:{ratio.denominator}  •  {self.output_fit_mode.get()}"
         )
         self.image_status.set(
-            "Output preview generated in memory. The original image file has not been changed."
+            "Resolution Change preview generated. The source image has not been modified."
         )
 
     def save_output_image(self) -> None:
-        if self.output_image is None or not self.output_is_current:
-            messagebox.showwarning(
-                "No current output",
-                "Generate an output preview with the current settings before saving.",
-            )
-            return
+        if self.image_workflow == "canvas":
+            if not self.edit_canvas_ready:
+                messagebox.showwarning(
+                    "No canvas to save",
+                    "Create a blank canvas and then save your edited result.",
+                )
+                return
+            try:
+                image_to_save = self._get_canvas_edit_image(preview=False)
+            except (ValueError, RuntimeError, OSError) as error:
+                messagebox.showerror("Could not prepare canvas", str(error))
+                return
+            default_suffix = "_canvas"
+        else:
+            if self.output_image is None or not self.output_is_current:
+                messagebox.showwarning(
+                    "No current output",
+                    "Generate an output preview with the current settings before saving.",
+                )
+                return
+            image_to_save = self.output_image
+            default_suffix = "_prepared"
 
         extension = ".png" if self.output_format.get() == "PNG" else ".jpg"
-        initial_name = f"prepared_image{extension}"
+        initial_name = f"prepared_image{default_suffix}{extension}"
         initial_dir = None
         if self.current_image_path is not None:
-            initial_name = f"{self.current_image_path.stem}_prepared{extension}"
+            initial_name = f"{self.current_image_path.stem}{default_suffix}{extension}"
             initial_dir = str(self.current_image_path.parent)
 
         selected_path = filedialog.asksaveasfilename(
@@ -2123,8 +2170,8 @@ class PixelCalculatorApp:
         destination = Path(selected_path).expanduser()
         suffix = destination.suffix.lower()
         if not suffix:
-            destination = destination.with_suffix(".png")
-            suffix = ".png"
+            destination = destination.with_suffix(extension)
+            suffix = extension
         if suffix not in (".png", ".jpg", ".jpeg"):
             messagebox.showerror(
                 "Unsupported output format",
@@ -2153,11 +2200,12 @@ class PixelCalculatorApp:
                 return
 
         try:
-            image_to_save = self.output_image
             if suffix in (".jpg", ".jpeg"):
                 if image_to_save.mode == "RGBA":
                     background = Image.new("RGB", image_to_save.size, (255, 255, 255))
-                    background.paste(image_to_save, mask=image_to_save.getchannel("A"))
+                    background.paste(
+                        image_to_save, mask=image_to_save.getchannel("A")
+                    )
                     image_to_save = background
                 elif image_to_save.mode not in ("RGB", "L"):
                     image_to_save = image_to_save.convert("RGB")
