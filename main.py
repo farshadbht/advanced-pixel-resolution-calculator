@@ -308,7 +308,7 @@ class PixelCalculatorApp:
         self.active_canvas_points: list[tuple[float, float]] = []
         self.polygon_active = False
         self.selection_photo = None
-        self.selection_summary = None
+        self.selection_summary = tk.StringVar(value="No selection. Choose a tool, then select an area on the original image.")
 
         self._configure_style()
         self._build_interface()
@@ -355,6 +355,8 @@ class PixelCalculatorApp:
         style.configure("Title.TLabel", background=colors["background"],
                         foreground=colors["title"], font=("Segoe UI", 19, "bold"))
         style.configure("Subtitle.TLabel", background=colors["background"],
+                        foreground=colors["muted"], font=("Segoe UI", 9))
+        style.configure("CardSubtitle.TLabel", background=colors["card"],
                         foreground=colors["muted"], font=("Segoe UI", 9))
         style.configure("Section.TLabel", background=colors["card"],
                         foreground=colors["title"], font=("Segoe UI", 12, "bold"))
@@ -646,7 +648,7 @@ class PixelCalculatorApp:
         selection_toolbar.grid(row=0, column=0, sticky="ew", pady=(0, 7))
         self.selection_tool_buttons = {}
         for button_text, tool_name in (
-            ("▭ Rectangle", "Rectangle"),
+            ("Rectangular Marquee", "Rectangle"),
             ("Free-form Lasso", "Free-form Lasso"),
             ("Polygonal Lasso", "Polygonal Lasso"),
         ):
@@ -683,7 +685,7 @@ class PixelCalculatorApp:
         self.preview_canvas.bind("<Return>", self._finish_polygon_event)
         ttk.Label(
             source_card, textvariable=self.selection_summary,
-            style="Subtitle.TLabel", wraplength=560,
+            style="CardSubtitle.TLabel", wraplength=560,
         ).grid(row=2, column=0, sticky="ew", pady=(6, 0))
         self._draw_preview_placeholder()
 
@@ -702,7 +704,7 @@ class PixelCalculatorApp:
         ttk.Label(
             output_card,
             textvariable=self.output_summary,
-            style="Subtitle.TLabel",
+            style="CardSubtitle.TLabel",
             wraplength=480,
             justify="left",
         ).grid(row=1, column=0, sticky="ew", pady=(8, 0))
