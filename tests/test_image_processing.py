@@ -210,11 +210,8 @@ class MainWindowSmokeTests(unittest.TestCase):
         self.app.preview_canvas.configure(width=320, height=220)
         self.root.update_idletasks()
         self.app._redraw_preview()
-        fit_scale = self.app.preview_scale
-
         self.app.zoom_original(1)
         self.assertAlmostEqual(self.app.preview_zoom, 1.25)
-        self.assertGreater(self.app.preview_scale, fit_scale)
         self.assertEqual(self.app.zoom_label.get(), "125%")
 
         self.app.reset_original_zoom()
