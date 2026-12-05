@@ -36,7 +36,7 @@ except ImportError:  # Browse remains available when the optional DnD module is 
 
 
 APP_TITLE = "Advanced Pixel Resolution Calculator"
-APP_VERSION = "0.3.0"
+APP_VERSION = "0.4.0"
 
 ASPECT_RATIOS = {
     "1:1": [(1024, 1024), (1080, 1080), (1440, 1440), (2048, 2048)],
@@ -52,6 +52,9 @@ ASPECT_RATIOS = {
 }
 RATIO_CHOICES = list(ASPECT_RATIOS) + ["Custom"]
 DIVISIBILITY_CHOICES = ["8", "16", "32", "64"]
+IMAGE_DIVISIBILITY_CHOICES = ["None", "8", "16", "32", "64"]
+IMAGE_FIT_MODES = ["Crop to fit", "Fit inside", "Stretch"]
+MAX_OUTPUT_PIXELS = 100_000_000
 IMAGE_FILE_TYPES = (
     ("Image files", "*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff *.gif"),
     ("PNG images", "*.png"),
@@ -86,8 +89,8 @@ def calculate_resolution(
     """Find divisible dimensions close to the target MP and requested ratio."""
     if not math.isfinite(target_megapixels) or target_megapixels <= 0:
         raise ValueError("Target megapixels must be a positive number.")
-    if divisor not in (8, 16, 32, 64):
-        raise ValueError("Choose divisibility by 8, 16, 32, or 64.")
+    if divisor not in (1, 8, 16, 32, 64):
+        raise ValueError("Choose no divisibility, 8, 16, 32, or 64.")
 
     target_pixels = target_megapixels * 1_000_000
     ideal_width = math.sqrt(target_pixels * ratio_width / ratio_height)
@@ -131,6 +134,110 @@ def format_file_size(size_bytes: int) -> str:
     return f"{size_bytes:,} B"
 
 
+
+def calculate_image_output_dimensions(
+    size_mode: str,
+    target_megapixels: str,
+    target_width: str,
+    target_height: str,
+    ratio_width: int,
+    ratio_height: int,
+    divisor: int,
+) -> tuple[int, int]:
+    """Resolve and validate the output dimensions for the Image Editor."""
+    if size_mode == "Target megapixels":
+        try:
+            megapixels = float(target_megapixels.strip().replace(",", "."))
+        except ValueError:
+            raise ValueError("Enter a valid target megapixel value.") from None
+        if not math.isfinite(megapixels) or megapixels <= 0:
+            raise ValueError("Target megapixels must be greater than zero.")
+        if megapixels > MAX_OUTPUT_PIXELS / 1_000_000:
+            raise ValueError("For memory safety, image output is limited to 100 MP.")
+        width, height = calculate_resolution(
+            megapixels, ratio_width, ratio_height, divisor
+        )
+    else:
+        try:
+            requested_width = int(target_width.strip())
+            requested_height = int(target_height.strip())
+        except ValueError:
+            raise ValueError("Enter whole-number output width and height.") from None
+        if requested_width <= 0 or requested_height <= 0:
+            raise ValueError("Output width and height must be greater than zero.")
+        if requested_width * requested_height > MAX_OUTPUT_PIXELS:
+            raise ValueError("For memory safety, image output is limited to 100 MP.")
+
+        if divisor > 1:
+            width = max(divisor, int(math.floor(requested_width / divisor + 0.5)) * divisor)
+            height = max(divisor, int(math.floor(requested_height / divisor + 0.5)) * divisor)
+        else:
+            width, height = requested_width, requested_height
+
+    if width * height > MAX_OUTPUT_PIXELS:
+        raise ValueError("The adjusted output would exceed the 100 MP safety limit.")
+    return width, height
+
+
+def create_image_output(
+    source_image,
+    target_width: int,
+    target_height: int,
+    fit_mode: str,
+):
+    """Create a resized working copy without changing the source image."""
+    if Image is None:
+        raise RuntimeError("Pillow is required for image processing.")
+
+    if fit_mode not in IMAGE_FIT_MODES:
+        raise ValueError("Choose Crop to fit, Fit inside, or Stretch.")
+
+    has_alpha = "A" in source_image.getbands() or "transparency" in source_image.info
+    if has_alpha:
+        working = source_image.convert("RGBA")
+        background = (0, 0, 0, 0)
+    elif source_image.mode == "L":
+        working = source_image.copy()
+        background = 255
+    else:
+        working = source_image.convert("RGB")
+        background = (255, 255, 255)
+
+    resampling = Image.Resampling.LANCZOS
+
+    if fit_mode == "Stretch":
+        return working.resize((target_width, target_height), resampling)
+
+    if fit_mode == "Crop to fit":
+        source_width, source_height = working.size
+        target_ratio = target_width / target_height
+        source_ratio = source_width / source_height
+
+        if source_ratio > target_ratio:
+            crop_width = max(1, min(source_width, int(round(source_height * target_ratio))))
+            left = (source_width - crop_width) // 2
+            crop_box = (left, 0, left + crop_width, source_height)
+        else:
+            crop_height = max(1, min(source_height, int(round(source_width / target_ratio))))
+            top = (source_height - crop_height) // 2
+            crop_box = (0, top, source_width, top + crop_height)
+
+        cropped = working.crop(crop_box)
+        return cropped.resize((target_width, target_height), resampling)
+
+    # Fit inside: preserve the entire source, placing it on a canvas with
+    # the requested dimensions. Transparent sources retain transparency;
+    # opaque sources receive a neutral white background.
+    scale = min(target_width / working.width, target_height / working.height)
+    fitted_width = max(1, min(target_width, int(round(working.width * scale))))
+    fitted_height = max(1, min(target_height, int(round(working.height * scale))))
+    fitted = working.resize((fitted_width, fitted_height), resampling)
+    canvas = Image.new(working.mode, (target_width, target_height), background)
+    offset = ((target_width - fitted_width) // 2, (target_height - fitted_height) // 2)
+    canvas.paste(fitted, offset)
+    return canvas
+
+
 def build_root() -> tuple[tk.Tk, bool]:
     """Create a Tk root and enable native drag-and-drop when available."""
     if DND_AVAILABLE and TkinterDnD is not None:
@@ -147,8 +254,8 @@ class PixelCalculatorApp:
         self.root = root
         self.drag_drop_enabled = drag_drop_enabled
         self.root.title(f"{APP_TITLE}  |  v{APP_VERSION}")
-        self.root.geometry("1120x760")
-        self.root.minsize(900, 650)
+        self.root.geometry("1380x900")
+        self.root.minsize(1050, 720)
         self.root.configure(bg="#f3f5f8")
 
         self.target_megapixels = tk.StringVar(value="1.2")
@@ -165,7 +272,20 @@ class PixelCalculatorApp:
         self.current_image = None
         self.current_image_path: Path | None = None
         self.preview_photo = None
+        self.output_image = None
+        self.output_photo = None
+        self.output_is_current = False
         self.image_info_vars: dict[str, tk.StringVar] = {}
+
+        self.output_size_mode = tk.StringVar(value="Target megapixels")
+        self.output_target_megapixels = tk.StringVar(value="1.2")
+        self.output_target_width = tk.StringVar(value="1024")
+        self.output_target_height = tk.StringVar(value="1024")
+        self.output_ratio = tk.StringVar(value="16:9")
+        self.output_custom_ratio = tk.StringVar(value="5:4")
+        self.output_divisibility = tk.StringVar(value="32")
+        self.output_fit_mode = tk.StringVar(value="Crop to fit")
+        self.output_summary = None
 
         self._configure_style()
         self._build_interface()
@@ -334,7 +454,7 @@ class PixelCalculatorApp:
         outer.pack(fill="both", expand=True)
 
         toolbar = ttk.Frame(outer)
-        toolbar.pack(fill="x", pady=(0, 12))
+        toolbar.pack(fill="x", pady=(0, 10))
         ttk.Button(
             toolbar, text="Browse image…", style="Accent.TButton", command=self.browse_image
         ).pack(side="left")
@@ -343,35 +463,51 @@ class PixelCalculatorApp:
         )
         ttk.Label(
             toolbar,
-            text="Stage 1: load, preview and inspect an image",
+            text="Stage 2: prepare an image at a new resolution and aspect ratio",
             style="Subtitle.TLabel",
         ).pack(side="right", padx=(8, 0))
 
         content = ttk.Frame(outer)
         content.pack(fill="both", expand=True)
-        content.columnconfigure(0, weight=1)
-        content.columnconfigure(1, weight=0)
+        content.columnconfigure(0, weight=1, uniform="preview")
+        content.columnconfigure(1, weight=1, uniform="preview")
+        content.columnconfigure(2, weight=0)
         content.rowconfigure(0, weight=1)
 
-        preview_card = ttk.LabelFrame(content, text="Image preview", padding=10)
-        preview_card.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
-        preview_card.rowconfigure(0, weight=1)
-        preview_card.columnconfigure(0, weight=1)
-
+        source_card = ttk.LabelFrame(content, text="Original image", padding=8)
+        source_card.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        source_card.rowconfigure(0, weight=1)
+        source_card.columnconfigure(0, weight=1)
         self.preview_canvas = tk.Canvas(
-            preview_card,
-            background="#202b3b",
-            highlightthickness=0,
-            width=680,
-            height=500,
+            source_card, background="#202b3b", highlightthickness=0, width=440, height=330
         )
         self.preview_canvas.grid(row=0, column=0, sticky="nsew")
         self.preview_canvas.bind("<Configure>", self._redraw_preview)
         self._draw_preview_placeholder()
 
-        info_card = ttk.LabelFrame(content, text="Image information", padding=14)
-        info_card.grid(row=0, column=1, sticky="nsew")
-        info_card.configure(width=300)
+        output_card = ttk.LabelFrame(content, text="Output preview", padding=8)
+        output_card.grid(row=0, column=1, sticky="nsew", padx=8)
+        output_card.rowconfigure(0, weight=1)
+        output_card.columnconfigure(0, weight=1)
+        self.output_canvas = tk.Canvas(
+            output_card, background="#202b3b", highlightthickness=0, width=440, height=330
+        )
+        self.output_canvas.grid(row=0, column=0, sticky="nsew")
+        self.output_canvas.bind("<Configure>", self._redraw_output_preview)
+        self._draw_output_placeholder()
+
+        self.output_summary = tk.StringVar(value="No output preview generated yet.")
+        ttk.Label(
+            output_card,
+            textvariable=self.output_summary,
+            style="Subtitle.TLabel",
+            wraplength=480,
+            justify="left",
+        ).grid(row=1, column=0, sticky="ew", pady=(8, 0))
+
+        info_card = ttk.LabelFrame(content, text="Original image information", padding=12)
+        info_card.grid(row=0, column=2, sticky="nsew", padx=(8, 0))
+        info_card.configure(width=250)
         info_card.grid_propagate(False)
         info_card.columnconfigure(0, weight=1)
 
@@ -389,41 +525,127 @@ class PixelCalculatorApp:
         ]
         for row, (label, key) in enumerate(info_fields):
             ttk.Label(info_card, text=label, style="Card.TLabel").grid(
-                row=row * 2, column=0, sticky="w", pady=(5 if row else 0, 1)
+                row=row * 2, column=0, sticky="w", pady=(4 if row else 0, 1)
             )
             variable = tk.StringVar(value="—")
             self.image_info_vars[key] = variable
-            value_label = ttk.Label(
-                info_card,
-                textvariable=variable,
-                style="Card.TLabel",
-                wraplength=260,
-                justify="left",
-            )
-            value_label.grid(row=row * 2 + 1, column=0, sticky="ew", pady=(0, 3))
+            ttk.Label(
+                info_card, textvariable=variable, style="Card.TLabel",
+                wraplength=220, justify="left"
+            ).grid(row=row * 2 + 1, column=0, sticky="ew", pady=(0, 2))
+
+        settings_card = ttk.LabelFrame(outer, text="Output settings", padding=12)
+        settings_card.pack(fill="x", pady=(12, 0))
+
+        ttk.Label(settings_card, text="Size mode").grid(row=0, column=0, sticky="w")
+        self.output_size_mode_combo = ttk.Combobox(
+            settings_card, textvariable=self.output_size_mode,
+            values=["Target megapixels", "Exact dimensions"],
+            state="readonly", width=19,
+        )
+        self.output_size_mode_combo.grid(row=1, column=0, sticky="ew", padx=(0, 10))
+        self.output_size_mode_combo.bind(
+            "<<ComboboxSelected>>", self._toggle_output_size_mode
+        )
+
+        ttk.Label(settings_card, text="Target MP").grid(row=0, column=1, sticky="w")
+        self.output_mp_entry = ttk.Entry(
+            settings_card, textvariable=self.output_target_megapixels, width=12
+        )
+        self.output_mp_entry.grid(row=1, column=1, sticky="ew", padx=(0, 10))
+
+        ttk.Label(settings_card, text="Width (px)").grid(row=0, column=2, sticky="w")
+        self.output_width_entry = ttk.Entry(
+            settings_card, textvariable=self.output_target_width, width=12
+        )
+        self.output_width_entry.grid(row=1, column=2, sticky="ew", padx=(0, 10))
+
+        ttk.Label(settings_card, text="Height (px)").grid(row=0, column=3, sticky="w")
+        self.output_height_entry = ttk.Entry(
+            settings_card, textvariable=self.output_target_height, width=12
+        )
+        self.output_height_entry.grid(row=1, column=3, sticky="ew", padx=(0, 10))
+
+        ttk.Label(settings_card, text="Aspect ratio (MP mode)").grid(
+            row=0, column=4, sticky="w"
+        )
+        self.output_ratio_combo = ttk.Combobox(
+            settings_card, textvariable=self.output_ratio,
+            values=RATIO_CHOICES, state="readonly", width=13,
+        )
+        self.output_ratio_combo.grid(row=1, column=4, sticky="ew", padx=(0, 10))
+        self.output_ratio_combo.bind(
+            "<<ComboboxSelected>>", self._toggle_output_custom_ratio
+        )
+
+        ttk.Label(settings_card, text="Custom ratio").grid(row=0, column=5, sticky="w")
+        self.output_custom_ratio_entry = ttk.Entry(
+            settings_card, textvariable=self.output_custom_ratio, width=10
+        )
+        self.output_custom_ratio_entry.grid(row=1, column=5, sticky="ew", padx=(0, 10))
+
+        ttk.Label(settings_card, text="Divisible by").grid(row=0, column=6, sticky="w")
+        self.output_divisibility_combo = ttk.Combobox(
+            settings_card, textvariable=self.output_divisibility,
+            values=IMAGE_DIVISIBILITY_CHOICES, state="readonly", width=8,
+        )
+        self.output_divisibility_combo.grid(row=1, column=6, sticky="ew", padx=(0, 10))
+
+        ttk.Label(settings_card, text="Fit method").grid(row=2, column=0, sticky="w", pady=(10, 0))
+        self.output_fit_combo = ttk.Combobox(
+            settings_card, textvariable=self.output_fit_mode,
+            values=IMAGE_FIT_MODES, state="readonly", width=19,
+        )
+        self.output_fit_combo.grid(row=3, column=0, columnspan=2, sticky="ew", padx=(0, 10))
+
+        self.generate_preview_button = ttk.Button(
+            settings_card, text="Generate output preview",
+            style="Accent.TButton", command=self.generate_output_preview,
+        )
+        self.generate_preview_button.grid(
+            row=3, column=2, columnspan=2, sticky="ew", padx=(0, 10)
+        )
+        ttk.Button(
+            settings_card, text="Reset output settings",
+            command=self.reset_output_settings,
+        ).grid(row=3, column=4, columnspan=2, sticky="ew")
+
+        for column in range(7):
+            settings_card.columnconfigure(column, weight=1)
 
         self.image_status = tk.StringVar(
             value=(
-                "Drag an image into the preview area, or choose Browse image."
+                "Drag an image into the original preview, or choose Browse image."
                 if self.drag_drop_enabled
                 else "Choose Browse image to load a picture."
             )
         )
         ttk.Label(
-            outer,
-            textvariable=self.image_status,
-            style="Subtitle.TLabel",
-            wraplength=900,
-        ).pack(anchor="w", pady=(10, 0))
+            outer, textvariable=self.image_status, style="Subtitle.TLabel",
+            wraplength=1200,
+        ).pack(anchor="w", pady=(8, 0))
 
+        self._toggle_output_size_mode()
         if self.drag_drop_enabled:
             self._register_drop_target(self.preview_canvas)
-            self._register_drop_target(preview_card)
+            self._register_drop_target(source_card)
 
         if not PIL_AVAILABLE:
             self.image_status.set(
-                "Image preview needs Pillow. The calculator still works; use the packaged Windows build for the Image Editor."
+                "Image preview and processing need Pillow. The calculator still works; use the packaged Windows build for the Image Editor."
             )
+
+        # Changing a setting marks the current output preview as outdated.
+        for entry in (
+            self.output_mp_entry, self.output_width_entry,
+            self.output_height_entry, self.output_custom_ratio_entry,
+        ):
+            entry.bind("<KeyRelease>", self._mark_output_settings_dirty)
+            entry.bind("<Return>", self._mark_output_settings_dirty)
+        for combo in (
+            self.output_divisibility_combo, self.output_fit_combo,
+        ):
+            combo.bind("<<ComboboxSelected>>", self._mark_output_settings_dirty)
 
     def _register_drop_target(self, widget: tk.Widget) -> None:
         if not self.drag_drop_enabled:
@@ -521,6 +743,11 @@ class PixelCalculatorApp:
 
         self.current_image = loaded_copy
         self.current_image_path = path.resolve()
+        self.output_image = None
+        self.output_photo = None
+        self.output_is_current = False
+        self._draw_output_placeholder()
+        self.output_summary.set("No output preview generated yet.")
         ratio = Fraction(width, height)
         megapixels = width * height / 1_000_000
         dpi_text = "—"
@@ -583,14 +810,160 @@ class PixelCalculatorApp:
         self.current_image = None
         self.current_image_path = None
         self.preview_photo = None
+        self.output_image = None
+        self.output_photo = None
+        self.output_is_current = False
         for variable in self.image_info_vars.values():
             variable.set("—")
         self._draw_preview_placeholder()
+        self._draw_output_placeholder()
+        self.output_summary.set("No output preview generated yet.")
         self.image_status.set(
             "Image cleared. The original source file remains unchanged."
             if self.drag_drop_enabled
             else "Image cleared. Choose Browse image to load another picture."
         )
+
+    def _draw_output_placeholder(self) -> None:
+        if not hasattr(self, "output_canvas"):
+            return
+        self.output_canvas.delete("all")
+        self.output_canvas.create_text(
+            max(1, self.output_canvas.winfo_width() // 2),
+            max(1, self.output_canvas.winfo_height() // 2),
+            text="Your processed image will appear here\n\nChoose output settings and generate a preview",
+            fill="#d5deeb",
+            font=("Segoe UI", 13),
+            justify="center",
+        )
+
+    def _redraw_output_preview(self, _event=None) -> None:
+        if not hasattr(self, "output_canvas"):
+            return
+        canvas_width = max(1, self.output_canvas.winfo_width())
+        canvas_height = max(1, self.output_canvas.winfo_height())
+        self.output_canvas.delete("all")
+
+        if self.output_image is None or not PIL_AVAILABLE or ImageTk is None or Image is None:
+            self._draw_output_placeholder()
+            return
+
+        preview = self.output_image.copy()
+        preview.thumbnail((max(1, canvas_width - 36), max(1, canvas_height - 36)), Image.Resampling.LANCZOS)
+        if preview.mode not in ("RGB", "RGBA"):
+            preview = preview.convert("RGBA" if "A" in preview.getbands() else "RGB")
+        self.output_photo = ImageTk.PhotoImage(preview)
+        self.output_canvas.create_image(
+            canvas_width // 2, canvas_height // 2,
+            image=self.output_photo, anchor="center",
+        )
+
+    def _toggle_output_size_mode(self, _event=None) -> None:
+        mode = self.output_size_mode.get()
+        mp_state = "normal" if mode == "Target megapixels" else "disabled"
+        dimensions_state = "disabled" if mode == "Target megapixels" else "normal"
+        ratio_state = "readonly" if mode == "Target megapixels" else "disabled"
+        self.output_mp_entry.configure(state=mp_state)
+        self.output_width_entry.configure(state=dimensions_state)
+        self.output_height_entry.configure(state=dimensions_state)
+        self.output_ratio_combo.configure(state=ratio_state)
+        self._toggle_output_custom_ratio()
+        self._mark_output_settings_dirty()
+
+    def _toggle_output_custom_ratio(self, _event=None) -> None:
+        enabled = (
+            self.output_size_mode.get() == "Target megapixels"
+            and self.output_ratio.get() == "Custom"
+        )
+        self.output_custom_ratio_entry.configure(
+            state="normal" if enabled else "disabled"
+        )
+
+    def _mark_output_settings_dirty(self, _event=None) -> None:
+        if self.output_image is not None:
+            self.output_is_current = False
+            self.output_summary.set(
+                "Settings changed. The displayed preview is the previous result; generate a new preview to update it."
+            )
+
+    def _get_image_output_dimensions(self) -> tuple[int, int]:
+        divisor_text = self.output_divisibility.get()
+        divisor = 1 if divisor_text == "None" else int(divisor_text)
+
+        if self.output_size_mode.get() == "Target megapixels":
+            ratio_text = (
+                self.output_custom_ratio.get()
+                if self.output_ratio.get() == "Custom"
+                else self.output_ratio.get()
+            )
+            ratio_width, ratio_height = parse_ratio(ratio_text)
+        else:
+            ratio_width, ratio_height = 1, 1
+
+        return calculate_image_output_dimensions(
+            self.output_size_mode.get(),
+            self.output_target_megapixels.get(),
+            self.output_target_width.get(),
+            self.output_target_height.get(),
+            ratio_width,
+            ratio_height,
+            divisor,
+        )
+
+    def generate_output_preview(self) -> None:
+        if self.current_image is None:
+            messagebox.showwarning(
+                "No source image",
+                "Load an image before generating an output preview.",
+            )
+            return
+        if not PIL_AVAILABLE or Image is None:
+            messagebox.showerror(
+                "Image support unavailable",
+                "Pillow is required for image processing. Use the packaged Windows executable.",
+            )
+            return
+
+        try:
+            width, height = self._get_image_output_dimensions()
+            result = create_image_output(
+                self.current_image, width, height, self.output_fit_mode.get()
+            )
+        except (ValueError, RuntimeError, OSError) as error:
+            messagebox.showerror("Could not generate preview", str(error))
+            return
+        except Exception as error:
+            messagebox.showerror(
+                "Could not generate preview",
+                f"An unexpected image-processing error occurred.\n\n{error}",
+            )
+            return
+
+        self.output_image = result
+        self.output_is_current = True
+        self._redraw_output_preview()
+        actual_pixels = width * height
+        actual_mp = actual_pixels / 1_000_000
+        ratio = Fraction(width, height)
+        self.output_summary.set(
+            f"{width:,} × {height:,} px  •  {actual_mp:.3f} MP  •  "
+            f"{ratio.numerator}:{ratio.denominator}  •  {self.output_fit_mode.get()}"
+        )
+        self.image_status.set(
+            "Output preview generated in memory. The original image file has not been changed."
+        )
+
+    def reset_output_settings(self) -> None:
+        self.output_size_mode.set("Target megapixels")
+        self.output_target_megapixels.set("1.2")
+        self.output_target_width.set("1024")
+        self.output_target_height.set("1024")
+        self.output_ratio.set("16:9")
+        self.output_custom_ratio.set("5:4")
+        self.output_divisibility.set("32")
+        self.output_fit_mode.set("Crop to fit")
+        self._toggle_output_size_mode()
+        self._mark_output_settings_dirty()
 
     # ------------------------------------------------------------------
     # Existing calculator operations.
