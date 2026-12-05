@@ -1294,73 +1294,148 @@ class PixelCalculatorApp:
 
         if self.current_image is None or not PIL_AVAILABLE or ImageTk is None or Image is None:
             self.preview_geometry = None
+            self.preview_canvas.configure(scrollregion=(0, 0, canvas_width, canvas_height))
             self._draw_preview_placeholder()
             return
 
-        preview = self.current_image.copy()
-        preview.thumbnail((max(1, canvas_width - 36), max(1, canvas_height - 36)),
-                          Image.Resampling.LANCZOS)
+        image_width, image_height = self.current_image.size
+        fit_scale = min(
+            max(1, canvas_width - 20) / image_width,
+            max(1, canvas_height - 20) / image_height,
+        )
+        self.preview_scale = max(0.01, fit_scale * self.preview_zoom)
+        display_width = max(1, int(round(image_width * self.preview_scale)))
+        display_height = max(1, int(round(image_height * self.preview_scale)))
+        offset_x = 8
+        offset_y = 8
+        self.preview_geometry = (
+            offset_x, offset_y, display_width, display_height, self.preview_scale
+        )
+
+        preview = self.current_image.resize(
+            (display_width, display_height), Image.Resampling.LANCZOS
+        )
         if preview.mode not in ("RGB", "RGBA"):
             preview = preview.convert("RGBA" if "transparency" in preview.info else "RGB")
-
-        display_width, display_height = preview.size
-        offset_x = (canvas_width - display_width) // 2
-        offset_y = (canvas_height - display_height) // 2
-        self.preview_geometry = (offset_x, offset_y, display_width, display_height)
         self.preview_photo = ImageTk.PhotoImage(preview)
-        self.preview_canvas.create_image(offset_x, offset_y, image=self.preview_photo, anchor="nw")
+        self.preview_canvas.create_image(
+            offset_x, offset_y, image=self.preview_photo, anchor="nw", tags=("source_image",)
+        )
+        self.preview_canvas.configure(
+            scrollregion=(
+                0, 0, max(canvas_width, display_width + 16),
+                max(canvas_height, display_height + 16),
+            )
+        )
+        self.zoom_label.set(f"{self.preview_zoom * 100:.0f}%")
         self._draw_selection_overlay()
         self._draw_live_selection()
 
-    def _canvas_to_image_point(self, canvas_x: float, canvas_y: float):
+    def zoom_original(self, direction: int) -> None:
+        if self.current_image is None:
+            return
+        if direction > 0:
+            self.preview_zoom = min(8.0, self.preview_zoom * 1.25)
+        elif direction < 0:
+            self.preview_zoom = max(0.25, self.preview_zoom / 1.25)
+        self._redraw_preview()
+        self.image_status.set(
+            f"Original image zoom: {self.preview_zoom * 100:.0f}%. Use the scrollbars to move around the enlarged image."
+        )
+
+    def reset_original_zoom(self) -> None:
+        self.preview_zoom = 1.0
+        self._redraw_preview()
+
+    def _on_original_mousewheel(self, event) -> str:
+        if getattr(event, "num", None) == 4:
+            self.zoom_original(1)
+        elif getattr(event, "num", None) == 5:
+            self.zoom_original(-1)
+        elif getattr(event, "delta", 0) > 0:
+            self.zoom_original(1)
+        elif getattr(event, "delta", 0) < 0:
+            self.zoom_original(-1)
+        return "break"
+
+    def _event_canvas_point(self, event) -> tuple[float, float]:
+        return (
+            self.preview_canvas.canvasx(event.x),
+            self.preview_canvas.canvasy(event.y),
+        )
+
+    def _image_to_canvas_point(self, point: tuple[int, int]) -> tuple[float, float]:
+        if self.preview_geometry is None:
+            return (0.0, 0.0)
+        left, top, _width, _height, scale = self.preview_geometry
+        return (left + point[0] * scale, top + point[1] * scale)
+
+    def _canvas_to_image_point(self, event_x: float, event_y: float):
         if self.current_image is None or self.preview_geometry is None:
             return None
-        offset_x, offset_y, display_width, display_height = self.preview_geometry
-        if not (offset_x <= canvas_x < offset_x + display_width
-                and offset_y <= canvas_y < offset_y + display_height):
+        canvas_x = self.preview_canvas.canvasx(event_x)
+        canvas_y = self.preview_canvas.canvasy(event_y)
+        left, top, display_width, display_height, scale = self.preview_geometry
+        if not (
+            left <= canvas_x < left + display_width
+            and top <= canvas_y < top + display_height
+        ):
             return None
         image_width, image_height = self.current_image.size
-        x = int((canvas_x - offset_x) * image_width / display_width)
-        y = int((canvas_y - offset_y) * image_height / display_height)
-        return (max(0, min(image_width - 1, x)),
-                max(0, min(image_height - 1, y)))
+        x = int((canvas_x - left) / scale)
+        y = int((canvas_y - top) / scale)
+        return (
+            max(0, min(image_width - 1, x)),
+            max(0, min(image_height - 1, y)),
+        )
 
     def _draw_selection_overlay(self) -> None:
         self.selection_photo = None
-        if (self.selection_mask is None or self.preview_geometry is None
-                or Image is None or ImageTk is None):
+        if (
+            self.selection_mask is None or self.preview_geometry is None
+            or Image is None or ImageTk is None
+        ):
             return
-        offset_x, offset_y, display_width, display_height = self.preview_geometry
+        left, top, display_width, display_height, _scale = self.preview_geometry
         resized_mask = self.selection_mask.resize(
             (display_width, display_height), Image.Resampling.NEAREST
         )
         alpha = resized_mask.point(lambda value: int(value * 0.34))
-        overlay = Image.new("RGBA", (display_width, display_height),
-                            self._theme_colors()["selection"])
+        overlay = Image.new(
+            "RGBA", (display_width, display_height),
+            self._theme_colors()["selection"],
+        )
         overlay.putalpha(alpha)
         self.selection_photo = ImageTk.PhotoImage(overlay)
-        self.preview_canvas.create_image(offset_x, offset_y,
-                                         image=self.selection_photo, anchor="nw")
+        self.preview_canvas.create_image(
+            left, top, image=self.selection_photo, anchor="nw", tags=("selection",)
+        )
 
     def _draw_live_selection(self) -> None:
         color = self._theme_colors()["selection"]
-        points = self.active_canvas_points
         if self.selection_tool.get() == "Rectangle" and self.selection_start_canvas:
             end = self.selection_drag_current or self.selection_start_canvas
             self.preview_canvas.create_rectangle(
                 self.selection_start_canvas[0], self.selection_start_canvas[1],
-                end[0], end[1], outline=color, width=2, dash=(5, 3),
+                end[0], end[1], outline=color, width=2, dash=(5, 3), tags=("live",),
             )
-        elif len(points) >= 2:
-            flattened = [coordinate for point in points for coordinate in point]
+        elif len(self.active_image_points) >= 2:
+            canvas_points = [
+                self._image_to_canvas_point(point) for point in self.active_image_points
+            ]
+            flattened = [coordinate for point in canvas_points for coordinate in point]
             self.preview_canvas.create_line(
-                *flattened, fill=color, width=2, dash=(5, 3), smooth=False,
+                *flattened, fill=color, width=2, dash=(5, 3),
+                smooth=False, tags=("live",),
             )
-        if (self.selection_tool.get() == "Polygonal Lasso"
-                and self.polygon_active and self.active_canvas_points):
-            x, y = self.active_canvas_points[0]
-            self.preview_canvas.create_oval(x - 4, y - 4, x + 4, y + 4,
-                                            outline=color, width=2)
+        if (
+            self.selection_tool.get() == "Polygonal Lasso"
+            and self.polygon_active and self.active_image_points
+        ):
+            x, y = self._image_to_canvas_point(self.active_image_points[0])
+            self.preview_canvas.create_oval(
+                x - 4, y - 4, x + 4, y + 4, outline=color, width=2, tags=("live",)
+            )
 
     def _update_selection_tool_styles(self) -> None:
         for tool_name, button in self.selection_tool_buttons.items():
@@ -1376,9 +1451,9 @@ class PixelCalculatorApp:
         self.selection_tool.set(tool_name)
         self._update_selection_tool_styles()
         instructions = {
-            "Rectangle": "Rectangle: press and drag to select the area you want to keep.",
-            "Free-form Lasso": "Free-form Lasso: press and drag around the area you want to keep.",
-            "Polygonal Lasso": "Polygonal Lasso: click to add corners, then Finish polygon or right-click.",
+            "Rectangle": "Rectangular Marquee: press and drag to select an area.",
+            "Free-form Lasso": "Free-form Lasso: press and drag around the area.",
+            "Polygonal Lasso": "Polygonal Lasso: click corners, then Finish or right-click.",
         }
         self.image_status.set(instructions[tool_name])
         self._redraw_preview()
@@ -1394,11 +1469,12 @@ class PixelCalculatorApp:
             self.finish_polygon_button.configure(state="disabled")
 
     def _selection_mouse_down(self, event) -> str:
-        if self.current_image is None:
+        if self.image_workflow != "canvas" or self.current_image is None:
             return "break"
         point = self._canvas_to_image_point(event.x, event.y)
         if point is None:
             return "break"
+        canvas_point = self._event_canvas_point(event)
 
         if self.selection_tool.get() == "Polygonal Lasso":
             if not self.polygon_active:
@@ -1406,7 +1482,7 @@ class PixelCalculatorApp:
                 self.active_image_points = []
                 self.active_canvas_points = []
             self.active_image_points.append(point)
-            self.active_canvas_points.append((event.x, event.y))
+            self.active_canvas_points.append(canvas_point)
             self.finish_polygon_button.configure(
                 state="normal" if len(self.active_image_points) >= 3 else "disabled"
             )
@@ -1415,45 +1491,66 @@ class PixelCalculatorApp:
 
         self._discard_active_selection_gesture()
         self.selection_start_image = point
-        self.selection_start_canvas = (event.x, event.y)
+        self.selection_start_canvas = canvas_point
         self.active_image_points = [point]
-        self.active_canvas_points = [(event.x, event.y)]
-        self.selection_drag_current = (event.x, event.y)
+        self.active_canvas_points = [canvas_point]
+        self.selection_drag_current = canvas_point
         return "break"
 
     def _selection_mouse_drag(self, event) -> str:
-        if self.selection_tool.get() == "Polygonal Lasso" or self.selection_start_image is None:
+        if (
+            self.image_workflow != "canvas"
+            or self.selection_tool.get() == "Polygonal Lasso"
+            or self.selection_start_image is None
+        ):
             return "break"
         point = self._canvas_to_image_point(event.x, event.y)
         if point is None and self.preview_geometry is not None:
-            ox, oy, dw, dh = self.preview_geometry
+            left, top, width, height, _scale = self.preview_geometry
+            view_x = self.preview_canvas.canvasx(event.x)
+            view_y = self.preview_canvas.canvasy(event.y)
             point = self._canvas_to_image_point(
-                min(max(event.x, ox), ox + dw - 1),
-                min(max(event.y, oy), oy + dh - 1),
+                min(max(event.x, 0), self.preview_canvas.winfo_width() - 1),
+                min(max(event.y, 0), self.preview_canvas.winfo_height() - 1),
             )
+            if point is None:
+                image_width, image_height = self.current_image.size
+                x = int((min(max(view_x, left), left + width - 1) - left) / self.preview_scale)
+                y = int((min(max(view_y, top), top + height - 1) - top) / self.preview_scale)
+                point = (max(0, min(image_width - 1, x)),
+                         max(0, min(image_height - 1, y)))
         if point is None:
             return "break"
-        self.selection_drag_current = (event.x, event.y)
+
+        canvas_point = self._event_canvas_point(event)
+        self.selection_drag_current = canvas_point
         if self.selection_tool.get() == "Free-form Lasso":
-            if (not self.active_canvas_points or
-                    abs(event.x - self.active_canvas_points[-1][0]) +
-                    abs(event.y - self.active_canvas_points[-1][1]) >= 2):
+            if (
+                not self.active_image_points
+                or abs(canvas_point[0] - self.active_canvas_points[-1][0])
+                + abs(canvas_point[1] - self.active_canvas_points[-1][1]) >= 2
+            ):
                 self.active_image_points.append(point)
-                self.active_canvas_points.append((event.x, event.y))
+                self.active_canvas_points.append(canvas_point)
         self._redraw_preview()
         return "break"
 
     def _selection_mouse_up(self, event) -> str:
+        if self.image_workflow != "canvas":
+            return "break"
         tool = self.selection_tool.get()
         if tool == "Polygonal Lasso" or self.selection_start_image is None:
             return "break"
         end_point = self._canvas_to_image_point(event.x, event.y)
         if end_point is None and self.preview_geometry is not None:
-            ox, oy, dw, dh = self.preview_geometry
-            end_point = self._canvas_to_image_point(
-                min(max(event.x, ox), ox + dw - 1),
-                min(max(event.y, oy), oy + dh - 1),
-            )
+            left, top, width, height, _scale = self.preview_geometry
+            view_x = self.preview_canvas.canvasx(event.x)
+            view_y = self.preview_canvas.canvasy(event.y)
+            image_width, image_height = self.current_image.size
+            x = int((min(max(view_x, left), left + width - 1) - left) / self.preview_scale)
+            y = int((min(max(view_y, top), top + height - 1) - top) / self.preview_scale)
+            end_point = (max(0, min(image_width - 1, x)),
+                         max(0, min(image_height - 1, y)))
         if end_point is not None:
             if tool == "Rectangle":
                 self._create_selection("Rectangle", [self.selection_start_image, end_point])
@@ -1466,14 +1563,20 @@ class PixelCalculatorApp:
         return "break"
 
     def _selection_mouse_move(self, event) -> None:
-        if self.selection_tool.get() == "Polygonal Lasso" and self.polygon_active:
-            self._redraw_preview()
-            if self.active_canvas_points:
-                x, y = self.active_canvas_points[-1]
-                self.preview_canvas.create_line(
-                    x, y, event.x, event.y,
-                    fill=self._theme_colors()["selection"], width=2, dash=(5, 3),
-                )
+        if (
+            self.image_workflow == "canvas"
+            and self.selection_tool.get() == "Polygonal Lasso"
+            and self.polygon_active and self.active_image_points
+        ):
+            self.preview_canvas.delete("live")
+            self._draw_live_selection()
+            x, y = self._image_to_canvas_point(self.active_image_points[-1])
+            current = self._event_canvas_point(event)
+            self.preview_canvas.create_line(
+                x, y, current[0], current[1],
+                fill=self._theme_colors()["selection"], width=2,
+                dash=(5, 3), tags=("live",),
+            )
 
     def _create_selection(self, tool_name: str, points: list[tuple[int, int]]) -> None:
         if Image is None or ImageDraw is None or self.current_image is None:
@@ -1510,13 +1613,14 @@ class PixelCalculatorApp:
         selection_width = bounds[2] - bounds[0]
         selection_height = bounds[3] - bounds[1]
         self.selection_summary.set(
-            f"Selected area: {selection_width:,} × {selection_height:,} px "
-            f"({selected_percent:.1f}% of source image)"
+            f"Selected: {selection_width:,} × {selection_height:,} px "
+            f"({selected_percent:.1f}% of source)"
         )
         self.clear_selection_button.configure(state="normal")
+        self.import_selection_button.configure(state="normal")
         self._mark_output_settings_dirty()
         self.image_status.set(
-            f"{tool_name} selection created. Output generation will use only the selected area."
+            f"{tool_name} selection created. Press Import selection to place it on the canvas."
         )
         self._redraw_preview()
 
@@ -1532,17 +1636,17 @@ class PixelCalculatorApp:
         return "break"
 
     def _finish_polygon_event(self, _event=None) -> str:
-        if self.selection_tool.get() == "Polygonal Lasso":
+        if self.image_workflow == "canvas" and self.selection_tool.get() == "Polygonal Lasso":
             return self.finish_polygon_selection()
         return "break"
 
     def clear_selection(self) -> None:
         self.selection_mask = None
         self._discard_active_selection_gesture()
-        self.selection_summary.set("No selection. The whole source image will be used.")
+        self.selection_summary.set("No selection. Select an area before importing.")
         self.clear_selection_button.configure(state="disabled")
-        self._mark_output_settings_dirty()
-        self.image_status.set("Selection cleared. The whole original image will be used.")
+        self.import_selection_button.configure(state="disabled")
+        self.image_status.set("Selection cleared.")
         self._redraw_preview()
 
     def clear_image(self) -> None:
