@@ -2,7 +2,7 @@
 
 A lightweight, offline Windows desktop utility for planning image dimensions and preparing reference images for image-generation workflows.
 
-## Current features (v0.5.0)
+## Current features (v0.6.0)
 
 ### Resolution Calculator
 
@@ -19,62 +19,80 @@ A lightweight, offline Windows desktop utility for planning image dimensions and
 ### Main application interface
 
 - Two clear workspace buttons: **Resolution Calculator** and **Image Preparation**
-- Light and dark themes
-- Sun/moon button at the top-right of the main window switches the theme immediately
-- Theme applies consistently to the main interface, controls, selection tools, and image preview backgrounds
+- Light and dark themes with a sun/moon switch in the main header
+- Theme applies consistently to the main interface, controls, selection tools, metadata panel, and preview backgrounds
 
-### Image Preparation — Stage 1: Load and inspect
+### Image Preparation — responsive layout and source inspection
 
-- Open an image with the Browse image button
-- Drag and drop an image into the original preview area on the packaged Windows build
+- Original-image toolbar controls remain within their panel at smaller window sizes
+- Image metadata is displayed in a vertically scrollable panel; long filenames and file paths wrap instead of being clipped
+- Browse for images or drag and drop into the original image preview on the packaged Windows build
 - Show filename, resolution, megapixels, file size, format, aspect ratio, color mode, frame count, DPI (when present), and file location
 - Clear the currently loaded image
 - Supports common PNG, JPEG, WebP, BMP, TIFF, and GIF files (depending on installed Pillow format support)
 - Applies EXIF orientation for correct viewing
-- Never overwrites or changes the original image file
+- Original image is never overwritten or changed
 
-### Image Preparation — Stage 2: Resolution and aspect-ratio processing
+### Original-image zoom
 
-- Preview the original and processed image side by side
-- Choose a target megapixel size with a preset or custom aspect ratio
-- Or enter exact output width and height
-- Optionally make output dimensions divisible by 8, 16, 32, or 64, or choose no forced divisibility
-- Choose one of three fitting methods:
-  - **Crop to fit:** center-crops excess edges to fill the requested dimensions
-  - **Fit inside:** preserves the entire image and centers it on a white or transparent canvas
-  - **Stretch:** fills the requested dimensions and may distort the image
-- Generate an output preview in memory and see its actual dimensions and megapixels
-- Save the prepared result as PNG or JPEG
-- Transparent pixels are retained in PNG; for JPEG, transparent areas are composited onto white
-- The application prevents saving over the currently loaded original file
-- Output generation is limited to 100 MP as a memory-safety guard
-- Processing uses a high-quality Lanczos resize
-- The loaded original image and original file remain unchanged
+- Zoom in and out with the **+** and **−** buttons
+- Use the mouse wheel over the original-image preview to zoom
+- **Fit** restores the image to the preview area
+- Horizontal and vertical scrollbars let you navigate an enlarged image
+- Selection coordinates continue to map to the original image pixels at any zoom level
 
-### Image Preparation — Stage 3: Selection tools
+### Workflow A — Resolution Change
 
-- **Rectangular Marquee:** press and drag a rectangle over the original image
-- **Free-form Lasso:** press and drag to outline an irregular area
-- **Polygonal Lasso:** click to add corner points, then use Finish polygon, right-click, or double-click to close the selection
-- Selected regions are highlighted with a translucent overlay
-- Selection size and approximate percentage of the source image are displayed
-- Clear selection to return to using the full image
-- Output generation uses the selected region's bounding area and selection mask
-- Pixels outside an irregular selection become transparent in PNG output; JPEG composites them onto white
-- Selection coordinates map to the original image dimensions, not the scaled preview
-- The original image file remains unchanged
+- Load an image and use the shared output settings to choose target megapixels or exact dimensions
+- Select a preset or custom aspect ratio and optional divisibility (8, 16, 32, 64, or none)
+- Choose Crop to fit, Fit inside, or Stretch
+- Generate a side-by-side output preview and save as PNG or JPEG
+- This mode does not expose selection or canvas-editing tools; it always processes the whole source image
 
-The selection tools currently support one active selection at a time. Adding to/subtracting from selections, selection inversion, feathering, the eraser, and image enhancement are planned for later stages.
+### Workflow B — Canvas Editing
+
+1. Choose the output canvas size using target megapixels or exact dimensions, aspect ratio, and optional divisibility
+2. Choose a **Transparent** or **White** canvas background
+3. Create the blank output canvas; it appears in the Output preview
+4. Select an area in the Original image panel using one of the selection tools
+5. Press **Import selection** to place the selected part on the output canvas
+6. Edit the imported object and add pen strokes, then save the result
+
+Canvas editing features:
+
+- Rectangular Marquee, Free-form Lasso, and Polygonal Lasso selection tools
+- Translucent selection overlay and selection-size information
+- Import selection as a separate transparent image layer
+- Move the imported object by dragging it in the Output preview
+- Scale the object up or down with dedicated buttons
+- Rotate the object in 15-degree steps
+- Erase from the imported object's alpha layer with a configurable brush size
+- Draw simple black pen strokes on a separate drawing layer
+- Remove the imported object or clear the pen layer independently
+- Transparent PNG output or white-background output; JPEG output is flattened onto white
+- Canvas Editing is limited to 20 MP to keep editable layers responsive
+- The source image remains unchanged
+
+Canvas Editing currently supports one imported object at a time. Multi-object layers, selection add/subtract/invert, feathering, undo/redo, and advanced pen controls are future enhancements.
+
+### Earlier image-processing features retained
+
+- Lanczos resizing
+- Crop to fit: center-crops excess edges to fill the requested dimensions
+- Fit inside: preserves the entire image and centers it on a white or transparent canvas
+- Stretch: fills the requested dimensions and may distort the image
+- Output generation for Resolution Change is limited to 100 MP as a memory-safety guard
+- Original source files are protected from accidental overwrite
 
 ## Technology and dependencies
 
 - Python 3.13 and Tkinter for the desktop interface
-- Pillow for image reading, drawing masks, resizing, and preview rendering
+- Pillow for image reading, drawing masks, resizing, layer editing, and preview rendering
 - tkinterdnd2 for native file drag-and-drop
 - PyInstaller for creating the Windows executable
-- Python unittest for automated image-processing tests
+- Python unittest for automated tests
 
-The Windows GitHub Actions build installs Pillow and tkinterdnd2 on the hosted build runner, runs the image-processing unit tests, and then bundles the application into a one-file executable. No packages need to be installed into your local Python or ComfyUI environment to use the packaged executable.
+The Windows GitHub Actions build installs Pillow and tkinterdnd2 on the hosted build runner, runs the image-processing and interface smoke tests, and then bundles the application into a one-file executable. No packages need to be installed into your local Python or ComfyUI environment to use the packaged executable.
 
 For running the source code directly, install the packages listed in `requirements-build.txt` in a separate Python environment. Do not install them into an existing ComfyUI environment.
 
@@ -82,7 +100,7 @@ For running the source code directly, install the packages listed in `requiremen
 
 The repository's GitHub Actions workflow builds a one-file Windows executable when `main.py`, `requirements-build.txt`, the tests, or the workflow changes, or when manually triggered.
 
-Run the image-processing tests locally in an isolated environment with:
+Run the tests in an isolated environment with:
 
 ```powershell
 python -m unittest discover -s tests -v
