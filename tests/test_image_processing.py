@@ -1,3 +1,4 @@
+import tkinter as tk
 import unittest
 
 from PIL import Image, ImageDraw
@@ -5,6 +6,7 @@ from PIL import Image, ImageDraw
 from main import (
     calculate_image_output_dimensions,
     create_image_output,
+    PixelCalculatorApp,
 )
 
 
@@ -77,6 +79,57 @@ class ImageProcessingTests(unittest.TestCase):
         self.assertLess(abs(width * height - 1_200_000), 100_000)
         self.assertEqual(width % 32, 0)
         self.assertEqual(height % 32, 0)
+
+
+class MainWindowSmokeTests(unittest.TestCase):
+    def setUp(self):
+        self.root = tk.Tk()
+        self.root.withdraw()
+        self.app = PixelCalculatorApp(self.root, drag_drop_enabled=False)
+        self.root.update_idletasks()
+
+    def tearDown(self):
+        self.root.destroy()
+
+    def test_theme_switch_and_workspace_navigation(self):
+        self.assertEqual(self.app.theme_mode, "light")
+        self.assertEqual(self.app.theme_button.cget("text"), "☾")
+
+        self.app.toggle_theme()
+        self.assertEqual(self.app.theme_mode, "dark")
+        self.assertEqual(self.app.theme_button.cget("text"), "☀")
+
+        self.app._show_view("image")
+        self.assertEqual(self.app.active_view, "image")
+        self.assertEqual(self.app.image_tab.winfo_manager(), "pack")
+
+        self.app._show_view("calculator")
+        self.assertEqual(self.app.active_view, "calculator")
+        self.assertEqual(self.app.calculator_tab.winfo_manager(), "pack")
+
+    def test_selection_controls_initialize_and_create_masks(self):
+        self.assertIsInstance(self.app.selection_summary, tk.StringVar)
+        self.assertEqual(
+            set(self.app.selection_tool_buttons),
+            {"Rectangle", "Free-form Lasso", "Polygonal Lasso"},
+        )
+
+        self.app.current_image = Image.new("RGB", (100, 80), (120, 80, 40))
+        self.app._create_selection("Rectangle", [(10, 10), (50, 40)])
+        self.assertEqual(self.app.selection_mask.getbbox(), (10, 10, 51, 41))
+
+        self.app._create_selection(
+            "Free-form Lasso", [(10, 10), (70, 10), (40, 60), (10, 10)]
+        )
+        self.assertIsNotNone(self.app.selection_mask.getbbox())
+
+        self.app._create_selection(
+            "Polygonal Lasso", [(20, 10), (80, 20), (50, 70)]
+        )
+        self.assertIsNotNone(self.app.selection_mask.getbbox())
+
+        self.app.clear_selection()
+        self.assertIsNone(self.app.selection_mask)
 
 
 if __name__ == "__main__":
