@@ -36,7 +36,7 @@ except ImportError:  # Browse remains available when the optional DnD module is 
 
 
 APP_TITLE = "Advanced Pixel Resolution Calculator"
-APP_VERSION = "0.5.0"
+APP_VERSION = "0.6.0"
 
 ASPECT_RATIOS = {
     "1:1": [(1024, 1024), (1080, 1080), (1440, 1440), (2048, 2048)],
@@ -245,6 +245,87 @@ def create_image_output(
     return canvas
 
 
+
+def extract_selected_object(source_image, selection_mask):
+    """Return a transparent RGBA cutout from a source image and its mask."""
+    if Image is None or ImageChops is None:
+        raise RuntimeError("Pillow is required for selection import.")
+    if selection_mask.size != source_image.size:
+        raise ValueError("The selection mask does not match the source image.")
+    bounds = selection_mask.getbbox()
+    if bounds is None:
+        raise ValueError("The selection is empty. Select an area before importing.")
+
+    cutout = source_image.crop(bounds).convert("RGBA")
+    cropped_mask = selection_mask.crop(bounds)
+    alpha = ImageChops.multiply(cutout.getchannel("A"), cropped_mask)
+    cutout.putalpha(alpha)
+    return cutout, bounds
+
+
+def compose_canvas_layers(
+    canvas_size: tuple[int, int],
+    background_mode: str,
+    object_image=None,
+    object_position: tuple[int, int] = (0, 0),
+    drawing_layer=None,
+    preview_max_side: int | None = None,
+):
+    """Composite the editable layers, optionally creating a smaller preview."""
+    if Image is None:
+        raise RuntimeError("Pillow is required for canvas editing.")
+    width, height = canvas_size
+    if width <= 0 or height <= 0 or width * height > MAX_OUTPUT_PIXELS:
+        raise ValueError("Canvas dimensions are invalid or exceed the 100 MP limit.")
+    if background_mode not in ("Transparent", "White"):
+        raise ValueError("Choose a transparent or white canvas background.")
+
+    render_scale = 1.0
+    if preview_max_side and max(width, height) > preview_max_side:
+        render_scale = preview_max_side / max(width, height)
+    render_width = max(1, int(round(width * render_scale)))
+    render_height = max(1, int(round(height * render_scale)))
+
+    base_color = (255, 255, 255, 255) if background_mode == "White" else (0, 0, 0, 0)
+    result = Image.new("RGBA", (render_width, render_height), base_color)
+
+    if object_image is not None:
+        obj = object_image
+        if render_scale != 1.0:
+            obj = obj.resize(
+                (max(1, int(round(obj.width * render_scale))),
+                 max(1, int(round(obj.height * render_scale)))),
+                Image.Resampling.LANCZOS,
+            )
+        obj_x = int(round(object_position[0] * render_scale))
+        obj_y = int(round(object_position[1] * render_scale))
+
+        left = max(0, obj_x)
+        top = max(0, obj_y)
+        right = min(render_width, obj_x + obj.width)
+        bottom = min(render_height, obj_y + obj.height)
+        if right > left and bottom > top:
+            visible_object = obj.crop((
+                left - obj_x, top - obj_y, right - obj_x, bottom - obj_y
+            ))
+            result.alpha_composite(visible_object, (left, top))
+
+    if drawing_layer is not None:
+        drawing = drawing_layer
+        if drawing.size != canvas_size:
+            raise ValueError("The drawing layer does not match the canvas size.")
+        if render_scale != 1.0:
+            drawing = drawing.resize(
+                (render_width, render_height), Image.Resampling.LANCZOS
+            )
+        result.alpha_composite(drawing)
+
+    if background_mode == "White":
+        return result.convert("RGB")
+    return result
+
+
+
 def build_root() -> tuple[tk.Tk, bool]:
     """Create a Tk root and enable native drag-and-drop when available."""
     if DND_AVAILABLE and TkinterDnD is not None:
@@ -263,7 +344,7 @@ class PixelCalculatorApp:
         self.theme_mode = "light"
         self.root.title(f"{APP_TITLE}  |  v{APP_VERSION}")
         self.root.geometry("1380x900")
-        self.root.minsize(1050, 720)
+        self.root.minsize(980, 680)
         self.root.configure(bg="#f3f5f8")
 
         self.target_megapixels = tk.StringVar(value="1.2")
@@ -295,6 +376,26 @@ class PixelCalculatorApp:
         self.output_fit_mode = tk.StringVar(value="Crop to fit")
         self.output_format = tk.StringVar(value="PNG")
         self.output_summary = None
+
+        # Image Preparation has two separate workflows.
+        self.image_workflow = "resolution"
+        self.preview_zoom = 1.0
+        self.preview_scale = 1.0
+        self.output_preview_geometry = None
+        self.info_canvas = None
+
+        # Canvas Editing state: a blank background, one imported image layer,
+        # and a simple transparent drawing layer.
+        self.edit_canvas_ready = False
+        self.edit_canvas_size: tuple[int, int] | None = None
+        self.edit_background = tk.StringVar(value="Transparent")
+        self.edit_tool = tk.StringVar(value="Move")
+        self.edit_brush_size = tk.StringVar(value="24")
+        self.edit_draw_layer = None
+        self.edit_object_image = None
+        self.edit_object_position = (0, 0)
+        self.edit_drag_offset = None
+        self.edit_last_point = None
 
         # Selection tools work in original-image coordinates so that the
         # mask stays accurate regardless of preview zoom or window size.
