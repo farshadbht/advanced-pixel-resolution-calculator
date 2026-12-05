@@ -36,7 +36,7 @@ except ImportError:  # Browse remains available when the optional DnD module is 
 
 
 APP_TITLE = "Advanced Pixel Resolution Calculator"
-APP_VERSION = "0.4.1"
+APP_VERSION = "0.4.2"
 
 ASPECT_RATIOS = {
     "1:1": [(1024, 1024), (1080, 1080), (1440, 1440), (2048, 2048)],
@@ -286,6 +286,7 @@ class PixelCalculatorApp:
         self.output_custom_ratio = tk.StringVar(value="5:4")
         self.output_divisibility = tk.StringVar(value="32")
         self.output_fit_mode = tk.StringVar(value="Crop to fit")
+        self.output_format = tk.StringVar(value="PNG")
         self.output_summary = None
 
         self._configure_style()
@@ -586,11 +587,18 @@ class PixelCalculatorApp:
         self.output_custom_ratio_entry.grid(row=1, column=5, sticky="ew", padx=(0, 10))
 
         ttk.Label(settings_card, text="Divisible by (snaps exact sizes)").grid(row=0, column=6, sticky="w")
+        ttk.Label(settings_card, text="Save format").grid(row=0, column=7, sticky="w")
         self.output_divisibility_combo = ttk.Combobox(
             settings_card, textvariable=self.output_divisibility,
             values=IMAGE_DIVISIBILITY_CHOICES, state="readonly", width=8,
         )
         self.output_divisibility_combo.grid(row=1, column=6, sticky="ew", padx=(0, 10))
+
+        self.output_format_combo = ttk.Combobox(
+            settings_card, textvariable=self.output_format,
+            values=["PNG", "JPEG"], state="readonly", width=8,
+        )
+        self.output_format_combo.grid(row=1, column=7, sticky="ew")
 
         ttk.Label(settings_card, text="Fit method").grid(row=2, column=0, sticky="w", pady=(10, 0))
         self.output_fit_combo = ttk.Combobox(
@@ -609,14 +617,14 @@ class PixelCalculatorApp:
         ttk.Button(
             settings_card, text="Reset output settings",
             command=self.reset_output_settings,
-        ).grid(row=3, column=4, columnspan=2, sticky="ew")
+        ).grid(row=3, column=4, columnspan=3, sticky="ew", padx=(0, 10))
         self.save_output_button = ttk.Button(
             settings_card, text="Save output…",
             command=self.save_output_image, state="disabled",
         )
-        self.save_output_button.grid(row=3, column=6, sticky="ew")
+        self.save_output_button.grid(row=3, column=7, sticky="ew")
 
-        for column in range(7):
+        for column in range(8):
             settings_card.columnconfigure(column, weight=1)
 
         self.image_status = tk.StringVar(
@@ -976,17 +984,18 @@ class PixelCalculatorApp:
             )
             return
 
-        initial_name = "prepared_image.png"
+        extension = ".png" if self.output_format.get() == "PNG" else ".jpg"
+        initial_name = f"prepared_image{extension}"
         initial_dir = None
         if self.current_image_path is not None:
-            initial_name = f"{self.current_image_path.stem}_prepared.png"
+            initial_name = f"{self.current_image_path.stem}_prepared{extension}"
             initial_dir = str(self.current_image_path.parent)
 
         selected_path = filedialog.asksaveasfilename(
             title="Save prepared image",
             initialdir=initial_dir,
             initialfile=initial_name,
-            defaultextension=".png",
+            defaultextension=extension,
             filetypes=IMAGE_OUTPUT_FILE_TYPES,
         )
         if not selected_path:
