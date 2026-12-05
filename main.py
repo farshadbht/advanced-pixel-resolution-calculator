@@ -17,11 +17,11 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 try:
-    from PIL import Image, ImageOps, ImageTk, UnidentifiedImageError
+    from PIL import Image, ImageChops, ImageDraw, ImageOps, ImageTk, UnidentifiedImageError
 
     PIL_AVAILABLE = True
 except ImportError:  # Keep the original calculator usable without Pillow.
-    Image = ImageOps = ImageTk = None  # type: ignore[assignment]
+    Image = ImageChops = ImageDraw = ImageOps = ImageTk = None  # type: ignore[assignment]
     UnidentifiedImageError = OSError  # type: ignore[assignment,misc]
     PIL_AVAILABLE = False
 
@@ -36,7 +36,7 @@ except ImportError:  # Browse remains available when the optional DnD module is 
 
 
 APP_TITLE = "Advanced Pixel Resolution Calculator"
-APP_VERSION = "0.4.2"
+APP_VERSION = "0.5.0"
 
 ASPECT_RATIOS = {
     "1:1": [(1024, 1024), (1080, 1080), (1440, 1440), (2048, 2048)],
@@ -185,6 +185,70 @@ def create_image_output(
     target_width: int,
     target_height: int,
     fit_mode: str,
+    selection_mask=None,
+):
+    """Create a resized working copy, optionally limited to a selection mask."""
+    if Image is None:
+        raise RuntimeError("Pillow is required for image processing.")
+    if fit_mode not in IMAGE_FIT_MODES:
+        raise ValueError("Choose Crop to fit, Fit inside, or Stretch.")
+
+    working_source = source_image
+    selection_alpha = None
+    if selection_mask is not None:
+        if selection_mask.size != source_image.size:
+            raise ValueError("The selection mask does not match the source image.")
+        bounds = selection_mask.getbbox()
+        if bounds is None:
+            raise ValueError("The selection is empty. Select an area or clear the selection.")
+        working_source = source_image.crop(bounds)
+        selection_alpha = selection_mask.crop(bounds)
+
+    has_alpha = "A" in working_source.getbands() or "transparency" in working_source.info
+    if has_alpha or selection_alpha is not None:
+        working = working_source.convert("RGBA")
+        background = (0, 0, 0, 0)
+        if selection_alpha is not None:
+            working.putalpha(ImageChops.multiply(working.getchannel("A"), selection_alpha))
+    elif working_source.mode == "L":
+        working = working_source.copy()
+        background = 255
+    else:
+        working = working_source.convert("RGB")
+        background = (255, 255, 255)
+
+    resampling = Image.Resampling.LANCZOS
+    if fit_mode == "Stretch":
+        return working.resize((target_width, target_height), resampling)
+
+    if fit_mode == "Crop to fit":
+        source_width, source_height = working.size
+        target_ratio = target_width / target_height
+        source_ratio = source_width / source_height
+        if source_ratio > target_ratio:
+            crop_width = max(1, min(source_width, int(round(source_height * target_ratio))))
+            left = (source_width - crop_width) // 2
+            crop_box = (left, 0, left + crop_width, source_height)
+        else:
+            crop_height = max(1, min(source_height, int(round(source_width / target_ratio))))
+            top = (source_height - crop_height) // 2
+            crop_box = (0, top, source_width, top + crop_height)
+        return working.crop(crop_box).resize((target_width, target_height), resampling)
+
+    scale = min(target_width / working.width, target_height / working.height)
+    fitted_width = max(1, min(target_width, int(round(working.width * scale))))
+    fitted_height = max(1, min(target_height, int(round(working.height * scale))))
+    fitted = working.resize((fitted_width, fitted_height), resampling)
+    canvas = Image.new(working.mode, (target_width, target_height), background)
+    offset = ((target_width - fitted_width) // 2, (target_height - fitted_height) // 2)
+    canvas.paste(fitted, offset)
+    return canvas
+
+
+    source_image,
+    target_width: int,
+    target_height: int,
+    fit_mode: str,
 ):
     """Create a resized working copy without changing the source image."""
     if Image is None:
@@ -254,6 +318,7 @@ class PixelCalculatorApp:
     def __init__(self, root: tk.Tk, drag_drop_enabled: bool = False) -> None:
         self.root = root
         self.drag_drop_enabled = drag_drop_enabled
+        self.theme_mode = "light"
         self.root.title(f"{APP_TITLE}  |  v{APP_VERSION}")
         self.root.geometry("1380x900")
         self.root.minsize(1050, 720)
@@ -289,11 +354,143 @@ class PixelCalculatorApp:
         self.output_format = tk.StringVar(value="PNG")
         self.output_summary = None
 
+        # Selection tools work in original-image coordinates so that the
+        # mask stays accurate regardless of preview zoom or window size.
+        self.selection_tool = tk.StringVar(value="Rectangle")
+        self.selection_mask = None
+        self.preview_geometry = None
+        self.selection_start_image = None
+        self.selection_start_canvas = None
+        self.selection_drag_current = None
+        self.active_image_points: list[tuple[int, int]] = []
+        self.active_canvas_points: list[tuple[float, float]] = []
+        self.polygon_active = False
+        self.selection_photo = None
+        self.selection_summary = None
+
         self._configure_style()
         self._build_interface()
         self.calculate()
 
     def _configure_style(self) -> None:
+        self.style = ttk.Style()
+        try:
+            self.style.theme_use("clam")
+        except tk.TclError:
+            pass
+        self._apply_theme()
+
+    def _theme_colors(self) -> dict[str, str]:
+        if self.theme_mode == "dark":
+            return {
+                "background": "#171c26", "card": "#232b39",
+                "text": "#e6edf7", "muted": "#a7b3c5",
+                "title": "#f5f7fb", "accent": "#347bd5",
+                "accent_hover": "#4c91ed", "accent_text": "#ffffff",
+                "border": "#3a4659", "input": "#1b2330",
+                "preview": "#101722", "preview_text": "#d5deeb",
+                "selection": "#37a3ff",
+            }
+        return {
+            "background": "#f3f5f8", "card": "#ffffff",
+            "text": "#253247", "muted": "#64748b",
+            "title": "#17243a", "accent": "#2163c5",
+            "accent_hover": "#174fa5", "accent_text": "#ffffff",
+            "border": "#d8dee8", "input": "#ffffff",
+            "preview": "#202b3b", "preview_text": "#d5deeb",
+            "selection": "#147fe8",
+        }
+
+    def _apply_theme(self) -> None:
+        colors = self._theme_colors()
+        style = self.style
+
+        style.configure("TFrame", background=colors["background"])
+        style.configure("Card.TFrame", background=colors["card"])
+        style.configure("TLabel", background=colors["background"],
+                        foreground=colors["text"], font=("Segoe UI", 10))
+        style.configure("Card.TLabel", background=colors["card"],
+                        foreground=colors["text"], font=("Segoe UI", 10))
+        style.configure("Title.TLabel", background=colors["background"],
+                        foreground=colors["title"], font=("Segoe UI", 19, "bold"))
+        style.configure("Subtitle.TLabel", background=colors["background"],
+                        foreground=colors["muted"], font=("Segoe UI", 9))
+        style.configure("Section.TLabel", background=colors["card"],
+                        foreground=colors["title"], font=("Segoe UI", 12, "bold"))
+        style.configure("Value.TLabel", background=colors["card"],
+                        foreground=colors["accent"], font=("Segoe UI", 17, "bold"))
+        style.configure("TLabelframe", background=colors["card"],
+                        foreground=colors["text"], bordercolor=colors["border"])
+        style.configure("TLabelframe.Label", background=colors["card"],
+                        foreground=colors["title"], font=("Segoe UI", 10, "bold"))
+        style.configure("TEntry", padding=6, font=("Segoe UI", 10),
+                        fieldbackground=colors["input"], foreground=colors["text"],
+                        insertcolor=colors["text"])
+        style.configure("TCombobox", padding=6, font=("Segoe UI", 10),
+                        fieldbackground=colors["input"], background=colors["card"],
+                        foreground=colors["text"], arrowcolor=colors["text"])
+        style.map("TCombobox",
+                  fieldbackground=[("readonly", colors["input"])],
+                  foreground=[("readonly", colors["text"])],
+                  selectbackground=[("readonly", colors["accent"])],
+                  selectforeground=[("readonly", colors["accent_text"])])
+        style.configure("TButton", padding=(12, 7), font=("Segoe UI", 10),
+                        background=colors["card"], foreground=colors["text"],
+                        bordercolor=colors["border"])
+        style.map("TButton",
+                  background=[("active", colors["border"]), ("disabled", colors["background"])],
+                  foreground=[("disabled", colors["muted"])])
+        style.configure("Accent.TButton", background=colors["accent"],
+                        foreground=colors["accent_text"], bordercolor=colors["accent"])
+        style.map("Accent.TButton", background=[("active", colors["accent_hover"])],
+                  foreground=[("active", colors["accent_text"])])
+        style.configure("Theme.TButton", padding=(8, 5),
+                        font=("Segoe UI Symbol", 17, "bold"),
+                        background=colors["card"], foreground=colors["title"],
+                        bordercolor=colors["border"])
+        style.configure("Nav.TButton", padding=(18, 10),
+                        font=("Segoe UI", 10, "bold"),
+                        background=colors["card"], foreground=colors["text"],
+                        bordercolor=colors["border"])
+        style.map("Nav.TButton", background=[("active", colors["border"])])
+        style.configure("NavActive.TButton", padding=(18, 10),
+                        font=("Segoe UI", 10, "bold"),
+                        background=colors["accent"], foreground=colors["accent_text"],
+                        bordercolor=colors["accent"])
+        style.map("NavActive.TButton",
+                  background=[("active", colors["accent_hover"])],
+                  foreground=[("active", colors["accent_text"])])
+        style.configure("Selection.TButton", padding=(9, 6),
+                        font=("Segoe UI", 9, "bold"),
+                        background=colors["card"], foreground=colors["text"],
+                        bordercolor=colors["border"])
+        style.configure("SelectionActive.TButton", padding=(9, 6),
+                        font=("Segoe UI", 9, "bold"),
+                        background=colors["accent"], foreground=colors["accent_text"],
+                        bordercolor=colors["accent"])
+
+        self.root.configure(bg=colors["background"])
+        if hasattr(self, "preview_canvas"):
+            self.preview_canvas.configure(background=colors["preview"])
+        if hasattr(self, "output_canvas"):
+            self.output_canvas.configure(background=colors["preview"])
+        if hasattr(self, "theme_button"):
+            self.theme_button.configure(text="☾" if self.theme_mode == "light" else "☀")
+        if hasattr(self, "calculator_nav_button"):
+            self._update_navigation_styles()
+        if hasattr(self, "preview_canvas") and self.current_image is not None:
+            self._redraw_preview()
+        if hasattr(self, "output_canvas") and self.output_image is not None:
+            self._redraw_output_preview()
+
+    def toggle_theme(self) -> None:
+        self.theme_mode = "dark" if self.theme_mode == "light" else "light"
+        self._apply_theme()
+        self.image_status.set(
+            f"{'Dark' if self.theme_mode == 'dark' else 'Light'} mode enabled."
+        )
+
+
         style = ttk.Style()
         try:
             style.theme_use("clam")
@@ -316,6 +513,74 @@ class PixelCalculatorApp:
         style.configure("TNotebook.Tab", padding=(18, 9), font=("Segoe UI", 10, "bold"))
 
     def _build_interface(self) -> None:
+        outer = ttk.Frame(self.root, padding=18)
+        outer.pack(fill="both", expand=True)
+
+        header = ttk.Frame(outer)
+        header.pack(fill="x", pady=(0, 12))
+        title_area = ttk.Frame(header)
+        title_area.pack(side="left", fill="x", expand=True)
+        ttk.Label(title_area, text=APP_TITLE, style="Title.TLabel").pack(anchor="w")
+        ttk.Label(
+            title_area,
+            text="Plan resolutions and prepare reference images for image generation.",
+            style="Subtitle.TLabel",
+        ).pack(anchor="w", pady=(3, 0))
+
+        self.theme_button = ttk.Button(
+            header, text="☾", width=4, style="Theme.TButton",
+            command=self.toggle_theme,
+        )
+        self.theme_button.pack(side="right", padx=(12, 0), anchor="center")
+
+        # Large workspace buttons replace the old notebook tabs.
+        navigation = ttk.Frame(outer)
+        navigation.pack(fill="x", pady=(0, 12))
+        self.calculator_nav_button = ttk.Button(
+            navigation, text="Resolution Calculator",
+            style="NavActive.TButton",
+            command=lambda: self._show_view("calculator"),
+        )
+        self.calculator_nav_button.pack(side="left", padx=(0, 8))
+        self.image_nav_button = ttk.Button(
+            navigation, text="Image Preparation",
+            style="Nav.TButton",
+            command=lambda: self._show_view("image"),
+        )
+        self.image_nav_button.pack(side="left")
+
+        self.view_host = ttk.Frame(outer)
+        self.view_host.pack(fill="both", expand=True)
+        self.calculator_tab = ttk.Frame(self.view_host)
+        self.image_tab = ttk.Frame(self.view_host)
+
+        self._build_calculator_tab()
+        self._build_image_tab()
+        self._show_view("calculator")
+        self._apply_theme()
+
+    def _update_navigation_styles(self) -> None:
+        if not hasattr(self, "calculator_nav_button"):
+            return
+        calculator_active = getattr(self, "active_view", "calculator") == "calculator"
+        self.calculator_nav_button.configure(
+            style="NavActive.TButton" if calculator_active else "Nav.TButton"
+        )
+        self.image_nav_button.configure(
+            style="NavActive.TButton" if not calculator_active else "Nav.TButton"
+        )
+
+    def _show_view(self, view_name: str) -> None:
+        self.active_view = "image" if view_name == "image" else "calculator"
+        self.calculator_tab.pack_forget()
+        self.image_tab.pack_forget()
+        if self.active_view == "calculator":
+            self.calculator_tab.pack(fill="both", expand=True)
+        else:
+            self.image_tab.pack(fill="both", expand=True)
+        self._update_navigation_styles()
+
+
         outer = ttk.Frame(self.root, padding=18)
         outer.pack(fill="both", expand=True)
 
@@ -465,7 +730,7 @@ class PixelCalculatorApp:
         )
         ttk.Label(
             toolbar,
-            text="Stage 2: prepare an image at a new resolution and aspect ratio",
+            text="Stage 3: select an area, then prepare its resolution and aspect ratio",
             style="Subtitle.TLabel",
         ).pack(side="right", padx=(8, 0))
 
@@ -478,13 +743,52 @@ class PixelCalculatorApp:
 
         source_card = ttk.LabelFrame(content, text="Original image", padding=8)
         source_card.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
-        source_card.rowconfigure(0, weight=1)
+        source_card.rowconfigure(1, weight=1)
         source_card.columnconfigure(0, weight=1)
+
+        selection_toolbar = ttk.Frame(source_card)
+        selection_toolbar.grid(row=0, column=0, sticky="ew", pady=(0, 7))
+        self.selection_tool_buttons = {}
+        for button_text, tool_name in (
+            ("▭ Rectangle", "Rectangle"),
+            ("Free-form Lasso", "Free-form Lasso"),
+            ("Polygonal Lasso", "Polygonal Lasso"),
+        ):
+            button = ttk.Button(
+                selection_toolbar, text=button_text,
+                style="SelectionActive.TButton" if tool_name == "Rectangle" else "Selection.TButton",
+                command=lambda selected=tool_name: self._set_selection_tool(selected),
+            )
+            button.pack(side="left", padx=(0, 5))
+            self.selection_tool_buttons[tool_name] = button
+
+        self.finish_polygon_button = ttk.Button(
+            selection_toolbar, text="Finish polygon",
+            command=self.finish_polygon_selection, state="disabled",
+        )
+        self.finish_polygon_button.pack(side="left", padx=(4, 5))
+        self.clear_selection_button = ttk.Button(
+            selection_toolbar, text="Clear selection",
+            command=self.clear_selection, state="disabled",
+        )
+        self.clear_selection_button.pack(side="left")
+
         self.preview_canvas = tk.Canvas(
             source_card, background="#202b3b", highlightthickness=0, width=440, height=330
         )
-        self.preview_canvas.grid(row=0, column=0, sticky="nsew")
+        self.preview_canvas.grid(row=1, column=0, sticky="nsew")
         self.preview_canvas.bind("<Configure>", self._redraw_preview)
+        self.preview_canvas.bind("<ButtonPress-1>", self._selection_mouse_down)
+        self.preview_canvas.bind("<B1-Motion>", self._selection_mouse_drag)
+        self.preview_canvas.bind("<ButtonRelease-1>", self._selection_mouse_up)
+        self.preview_canvas.bind("<Button-3>", self._finish_polygon_event)
+        self.preview_canvas.bind("<Double-Button-1>", self._finish_polygon_event)
+        self.preview_canvas.bind("<Motion>", self._selection_mouse_move)
+        self.preview_canvas.bind("<Return>", self._finish_polygon_event)
+        ttk.Label(
+            source_card, textvariable=self.selection_summary,
+            style="Subtitle.TLabel", wraplength=560,
+        ).grid(row=2, column=0, sticky="ew", pady=(6, 0))
         self._draw_preview_placeholder()
 
         output_card = ttk.LabelFrame(content, text="Output preview", padding=8)
@@ -757,6 +1061,11 @@ class PixelCalculatorApp:
 
         self.current_image = loaded_copy
         self.current_image_path = path.resolve()
+        self.selection_mask = None
+        self._discard_active_selection_gesture()
+        if hasattr(self, "selection_summary") and self.selection_summary is not None:
+            self.selection_summary.set("No selection. The whole source image will be used.")
+            self.clear_selection_button.configure(state="disabled")
         self.output_image = None
         self.output_photo = None
         self.output_is_current = False
@@ -800,6 +1109,267 @@ class PixelCalculatorApp:
         self.preview_canvas.delete("all")
 
         if self.current_image is None or not PIL_AVAILABLE or ImageTk is None or Image is None:
+            self.preview_geometry = None
+            self._draw_preview_placeholder()
+            return
+
+        preview = self.current_image.copy()
+        preview.thumbnail((max(1, canvas_width - 36), max(1, canvas_height - 36)),
+                          Image.Resampling.LANCZOS)
+        if preview.mode not in ("RGB", "RGBA"):
+            preview = preview.convert("RGBA" if "transparency" in preview.info else "RGB")
+
+        display_width, display_height = preview.size
+        offset_x = (canvas_width - display_width) // 2
+        offset_y = (canvas_height - display_height) // 2
+        self.preview_geometry = (offset_x, offset_y, display_width, display_height)
+
+        self.preview_photo = ImageTk.PhotoImage(preview)
+        self.preview_canvas.create_image(offset_x, offset_y, image=self.preview_photo, anchor="nw")
+        self._draw_selection_overlay()
+        self._draw_live_selection()
+
+    def _canvas_to_image_point(self, canvas_x: float, canvas_y: float):
+        if self.current_image is None or self.preview_geometry is None:
+            return None
+        offset_x, offset_y, display_width, display_height = self.preview_geometry
+        if not (offset_x <= canvas_x < offset_x + display_width
+                and offset_y <= canvas_y < offset_y + display_height):
+            return None
+        image_width, image_height = self.current_image.size
+        x = int((canvas_x - offset_x) * image_width / display_width)
+        y = int((canvas_y - offset_y) * image_height / display_height)
+        return (max(0, min(image_width - 1, x)),
+                max(0, min(image_height - 1, y)))
+
+    def _draw_selection_overlay(self) -> None:
+        self.selection_photo = None
+        if (self.selection_mask is None or self.preview_geometry is None
+                or Image is None or ImageTk is None):
+            return
+        offset_x, offset_y, display_width, display_height = self.preview_geometry
+        resized_mask = self.selection_mask.resize(
+            (display_width, display_height), Image.Resampling.NEAREST
+        )
+        alpha = resized_mask.point(lambda value: int(value * 0.34))
+        overlay = Image.new("RGBA", (display_width, display_height),
+                            self._theme_colors()["selection"])
+        overlay.putalpha(alpha)
+        self.selection_photo = ImageTk.PhotoImage(overlay)
+        self.preview_canvas.create_image(offset_x, offset_y,
+                                         image=self.selection_photo, anchor="nw")
+
+    def _draw_live_selection(self) -> None:
+        color = self._theme_colors()["selection"]
+        points = self.active_canvas_points
+        if self.selection_tool.get() == "Rectangle" and self.selection_start_canvas:
+            end = self.selection_drag_current or self.selection_start_canvas
+            self.preview_canvas.create_rectangle(
+                self.selection_start_canvas[0], self.selection_start_canvas[1],
+                end[0], end[1], outline=color, width=2, dash=(5, 3),
+            )
+        elif len(points) >= 2:
+            flattened = [coordinate for point in points for coordinate in point]
+            self.preview_canvas.create_line(
+                *flattened, fill=color, width=2, dash=(5, 3), smooth=False,
+            )
+        if (self.selection_tool.get() == "Polygonal Lasso"
+                and self.polygon_active and self.active_canvas_points):
+            x, y = self.active_canvas_points[0]
+            self.preview_canvas.create_oval(x - 4, y - 4, x + 4, y + 4,
+                                            outline=color, width=2)
+
+    def _update_selection_tool_styles(self) -> None:
+        for tool_name, button in self.selection_tool_buttons.items():
+            button.configure(
+                style="SelectionActive.TButton"
+                if tool_name == self.selection_tool.get() else "Selection.TButton"
+            )
+
+    def _set_selection_tool(self, tool_name: str) -> None:
+        if tool_name not in ("Rectangle", "Free-form Lasso", "Polygonal Lasso"):
+            return
+        self._discard_active_selection_gesture()
+        self.selection_tool.set(tool_name)
+        self._update_selection_tool_styles()
+        instructions = {
+            "Rectangle": "Rectangle: press and drag to select the area you want to keep.",
+            "Free-form Lasso": "Free-form Lasso: press and drag around the area you want to keep.",
+            "Polygonal Lasso": "Polygonal Lasso: click to add corners, then Finish polygon or right-click.",
+        }
+        self.image_status.set(instructions[tool_name])
+        self._redraw_preview()
+
+    def _discard_active_selection_gesture(self) -> None:
+        self.selection_start_image = None
+        self.selection_start_canvas = None
+        self.selection_drag_current = None
+        self.active_image_points = []
+        self.active_canvas_points = []
+        self.polygon_active = False
+        if hasattr(self, "finish_polygon_button"):
+            self.finish_polygon_button.configure(state="disabled")
+
+    def _selection_mouse_down(self, event) -> str:
+        if self.current_image is None:
+            return "break"
+        point = self._canvas_to_image_point(event.x, event.y)
+        if point is None:
+            return "break"
+
+        if self.selection_tool.get() == "Polygonal Lasso":
+            if not self.polygon_active:
+                self.polygon_active = True
+                self.active_image_points = []
+                self.active_canvas_points = []
+            self.active_image_points.append(point)
+            self.active_canvas_points.append((event.x, event.y))
+            self.finish_polygon_button.configure(
+                state="normal" if len(self.active_image_points) >= 3 else "disabled"
+            )
+            self._redraw_preview()
+            return "break"
+
+        self._discard_active_selection_gesture()
+        self.selection_start_image = point
+        self.selection_start_canvas = (event.x, event.y)
+        self.active_image_points = [point]
+        self.active_canvas_points = [(event.x, event.y)]
+        self.selection_drag_current = (event.x, event.y)
+        return "break"
+
+    def _selection_mouse_drag(self, event) -> str:
+        if self.selection_tool.get() == "Polygonal Lasso" or self.selection_start_image is None:
+            return "break"
+        point = self._canvas_to_image_point(event.x, event.y)
+        if point is None and self.preview_geometry is not None:
+            ox, oy, dw, dh = self.preview_geometry
+            point = self._canvas_to_image_point(
+                min(max(event.x, ox), ox + dw - 1),
+                min(max(event.y, oy), oy + dh - 1),
+            )
+        if point is None:
+            return "break"
+        self.selection_drag_current = (event.x, event.y)
+        if self.selection_tool.get() == "Free-form Lasso":
+            if (not self.active_canvas_points or
+                    abs(event.x - self.active_canvas_points[-1][0]) +
+                    abs(event.y - self.active_canvas_points[-1][1]) >= 2):
+                self.active_image_points.append(point)
+                self.active_canvas_points.append((event.x, event.y))
+        self._redraw_preview()
+        return "break"
+
+    def _selection_mouse_up(self, event) -> str:
+        tool = self.selection_tool.get()
+        if tool == "Polygonal Lasso" or self.selection_start_image is None:
+            return "break"
+        end_point = self._canvas_to_image_point(event.x, event.y)
+        if end_point is None and self.preview_geometry is not None:
+            ox, oy, dw, dh = self.preview_geometry
+            end_point = self._canvas_to_image_point(
+                min(max(event.x, ox), ox + dw - 1),
+                min(max(event.y, oy), oy + dh - 1),
+            )
+        if end_point is not None:
+            if tool == "Rectangle":
+                self._create_selection("Rectangle", [self.selection_start_image, end_point])
+            else:
+                if not self.active_image_points or self.active_image_points[-1] != end_point:
+                    self.active_image_points.append(end_point)
+                self._create_selection("Free-form Lasso", self.active_image_points)
+        self._discard_active_selection_gesture()
+        self._redraw_preview()
+        return "break"
+
+    def _selection_mouse_move(self, event) -> None:
+        if self.selection_tool.get() == "Polygonal Lasso" and self.polygon_active:
+            self._redraw_preview()
+            if self.active_canvas_points:
+                x, y = self.active_canvas_points[-1]
+                self.preview_canvas.create_line(
+                    x, y, event.x, event.y,
+                    fill=self._theme_colors()["selection"], width=2, dash=(5, 3),
+                )
+
+    def _create_selection(self, tool_name: str, points: list[tuple[int, int]]) -> None:
+        if Image is None or ImageDraw is None or self.current_image is None:
+            return
+        if len(points) < 2:
+            self.image_status.set("The selection was too small. Please try again.")
+            return
+
+        mask = Image.new("L", self.current_image.size, 0)
+        draw = ImageDraw.Draw(mask)
+        if tool_name == "Rectangle":
+            x1, y1 = points[0]
+            x2, y2 = points[-1]
+            left, right = sorted((x1, x2))
+            top, bottom = sorted((y1, y2))
+            if left == right or top == bottom:
+                self.image_status.set("The rectangular selection is too small.")
+                return
+            draw.rectangle((left, top, right, bottom), fill=255)
+        else:
+            if len(points) < 3:
+                self.image_status.set("A lasso selection needs at least three points.")
+                return
+            draw.polygon(points, fill=255)
+
+        bounds = mask.getbbox()
+        if bounds is None:
+            self.image_status.set("The selection is empty. Please try again.")
+            return
+        self.selection_mask = mask
+        selected_pixels = sum(mask.histogram()[1:])
+        total_pixels = self.current_image.width * self.current_image.height
+        selected_percent = selected_pixels / total_pixels * 100
+        selection_width = bounds[2] - bounds[0]
+        selection_height = bounds[3] - bounds[1]
+        self.selection_summary.set(
+            f"Selected area: {selection_width:,} × {selection_height:,} px "
+            f"({selected_percent:.1f}% of source image)"
+        )
+        self.clear_selection_button.configure(state="normal")
+        self._mark_output_settings_dirty()
+        self.image_status.set(
+            f"{tool_name} selection created. Output generation will use only the selected area."
+        )
+        self._redraw_preview()
+
+    def finish_polygon_selection(self, _event=None) -> str:
+        if not self.polygon_active:
+            return "break"
+        if len(self.active_image_points) >= 3:
+            self._create_selection("Polygonal Lasso", list(self.active_image_points))
+        else:
+            self.image_status.set("Add at least three polygon points before finishing.")
+        self._discard_active_selection_gesture()
+        self._redraw_preview()
+        return "break"
+
+    def _finish_polygon_event(self, _event=None) -> str:
+        if self.selection_tool.get() == "Polygonal Lasso":
+            return self.finish_polygon_selection()
+        return "break"
+
+    def clear_selection(self) -> None:
+        self.selection_mask = None
+        self._discard_active_selection_gesture()
+        self.selection_summary.set("No selection. The whole source image will be used.")
+        self.clear_selection_button.configure(state="disabled")
+        self._mark_output_settings_dirty()
+        self.image_status.set("Selection cleared. The whole original image will be used.")
+        self._redraw_preview()
+
+
+        if not hasattr(self, "preview_canvas"):
+            return
+        canvas_width = max(1, self.preview_canvas.winfo_width())
+        canvas_height = max(1, self.preview_canvas.winfo_height())
+        self.preview_canvas.delete("all")
+
+        if self.current_image is None or not PIL_AVAILABLE or ImageTk is None or Image is None:
             self._draw_preview_placeholder()
             return
 
@@ -828,6 +1398,12 @@ class PixelCalculatorApp:
         self.output_image = None
         self.output_photo = None
         self.output_is_current = False
+        self.selection_mask = None
+        self._discard_active_selection_gesture()
+        if hasattr(self, "selection_summary") and self.selection_summary is not None:
+            self.selection_summary.set("No selection. The whole source image will be used.")
+        if hasattr(self, "clear_selection_button"):
+            self.clear_selection_button.configure(state="disabled")
         if hasattr(self, "save_output_button"):
             self.save_output_button.configure(state="disabled")
         for variable in self.image_info_vars.values():
@@ -835,6 +1411,8 @@ class PixelCalculatorApp:
         self._draw_preview_placeholder()
         self._draw_output_placeholder()
         self.output_summary.set("No output preview generated yet.")
+        if hasattr(self, "selection_summary") and self.selection_summary is not None:
+            self.selection_summary.set("No selection. The whole source image will be used.")
         self.image_status.set(
             "Image cleared. The original source file remains unchanged."
             if self.drag_drop_enabled
@@ -949,7 +1527,8 @@ class PixelCalculatorApp:
         try:
             width, height = self._get_image_output_dimensions()
             result = create_image_output(
-                self.current_image, width, height, self.output_fit_mode.get()
+                self.current_image, width, height, self.output_fit_mode.get(),
+                selection_mask=self.selection_mask,
             )
         except (ValueError, RuntimeError, OSError) as error:
             messagebox.showerror("Could not generate preview", str(error))
@@ -968,9 +1547,10 @@ class PixelCalculatorApp:
         actual_pixels = width * height
         actual_mp = actual_pixels / 1_000_000
         ratio = Fraction(width, height)
+        selection_note = " • selection applied" if self.selection_mask is not None else ""
         self.output_summary.set(
             f"{width:,} × {height:,} px  •  {actual_mp:.3f} MP  •  "
-            f"{ratio.numerator}:{ratio.denominator}  •  {self.output_fit_mode.get()}"
+            f"{ratio.numerator}:{ratio.denominator}  •  {self.output_fit_mode.get()}{selection_note}"
         )
         self.image_status.set(
             "Output preview generated in memory. The original image file has not been changed."
