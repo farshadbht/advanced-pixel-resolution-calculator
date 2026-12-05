@@ -1821,9 +1821,9 @@ class PixelCalculatorApp:
             return
         try:
             width, height = self._get_image_output_dimensions()
-            if width * height > 40_000_000:
+            if width * height > 20_000_000:
                 raise ValueError(
-                    "Canvas Editing is limited to 40 MP to keep editable layers responsive. "
+                    "Canvas Editing is limited to 20 MP to keep editable layers responsive. "
                     "Choose a smaller canvas size."
                 )
             self.edit_canvas_size = (width, height)
