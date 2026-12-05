@@ -1134,6 +1134,9 @@ class PixelCalculatorApp:
             self.output_fit_combo.configure(state="disabled")
             self.output_save_bar.pack(fill="x", pady=(5, 0))
             self.output_card.configure(text="Canvas preview")
+            self.save_output_button.configure(
+                state="normal" if self.edit_canvas_ready else "disabled"
+            )
             self.image_status.set(
                 "Canvas Editing: choose the final canvas size, create it, select an area in the source, then import it."
             )
@@ -1144,6 +1147,10 @@ class PixelCalculatorApp:
             self.output_fit_combo.configure(state="readonly")
             self.output_save_bar.pack(fill="x", pady=(5, 0))
             self.output_card.configure(text="Output preview")
+            self.save_output_button.configure(
+                state="normal" if self.output_image is not None and self.output_is_current
+                else "disabled"
+            )
             self.image_status.set(
                 "Resolution Change: load an image, choose output settings, generate a preview, and save."
             )
