@@ -54,6 +54,7 @@ RATIO_CHOICES = list(ASPECT_RATIOS) + ["Custom"]
 DIVISIBILITY_CHOICES = ["8", "16", "32", "64"]
 IMAGE_DIVISIBILITY_CHOICES = ["None", "8", "16", "32", "64"]
 IMAGE_FIT_MODES = ["Crop to fit", "Fit inside", "Stretch"]
+IMAGE_OUTPUT_FILE_TYPES = (("PNG image", "*.png"), ("JPEG image", "*.jpg *.jpeg"))
 MAX_OUTPUT_PIXELS = 100_000_000
 IMAGE_FILE_TYPES = (
     ("Image files", "*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff *.gif"),
@@ -584,7 +585,7 @@ class PixelCalculatorApp:
         )
         self.output_custom_ratio_entry.grid(row=1, column=5, sticky="ew", padx=(0, 10))
 
-        ttk.Label(settings_card, text="Divisible by").grid(row=0, column=6, sticky="w")
+        ttk.Label(settings_card, text="Divisible by (snaps exact sizes)").grid(row=0, column=6, sticky="w")
         self.output_divisibility_combo = ttk.Combobox(
             settings_card, textvariable=self.output_divisibility,
             values=IMAGE_DIVISIBILITY_CHOICES, state="readonly", width=8,
@@ -609,6 +610,11 @@ class PixelCalculatorApp:
             settings_card, text="Reset output settings",
             command=self.reset_output_settings,
         ).grid(row=3, column=4, columnspan=2, sticky="ew")
+        self.save_output_button = ttk.Button(
+            settings_card, text="Save output…",
+            command=self.save_output_image, state="disabled",
+        )
+        self.save_output_button.grid(row=3, column=6, sticky="ew")
 
         for column in range(7):
             settings_card.columnconfigure(column, weight=1)
@@ -746,6 +752,7 @@ class PixelCalculatorApp:
         self.output_image = None
         self.output_photo = None
         self.output_is_current = False
+        self.save_output_button.configure(state="disabled")
         self._draw_output_placeholder()
         self.output_summary.set("No output preview generated yet.")
         ratio = Fraction(width, height)
@@ -813,6 +820,8 @@ class PixelCalculatorApp:
         self.output_image = None
         self.output_photo = None
         self.output_is_current = False
+        if hasattr(self, "save_output_button"):
+            self.save_output_button.configure(state="disabled")
         for variable in self.image_info_vars.values():
             variable.set("—")
         self._draw_preview_placeholder()
@@ -886,6 +895,7 @@ class PixelCalculatorApp:
     def _mark_output_settings_dirty(self, _event=None) -> None:
         if self.output_image is not None:
             self.output_is_current = False
+            self.save_output_button.configure(state="disabled")
             self.output_summary.set(
                 "Settings changed. The displayed preview is the previous result; generate a new preview to update it."
             )
@@ -945,6 +955,7 @@ class PixelCalculatorApp:
 
         self.output_image = result
         self.output_is_current = True
+        self.save_output_button.configure(state="normal")
         self._redraw_output_preview()
         actual_pixels = width * height
         actual_mp = actual_pixels / 1_000_000
@@ -955,6 +966,93 @@ class PixelCalculatorApp:
         )
         self.image_status.set(
             "Output preview generated in memory. The original image file has not been changed."
+        )
+
+    def save_output_image(self) -> None:
+        if self.output_image is None or not self.output_is_current:
+            messagebox.showwarning(
+                "No current output",
+                "Generate an output preview with the current settings before saving.",
+            )
+            return
+
+        initial_name = "prepared_image.png"
+        initial_dir = None
+        if self.current_image_path is not None:
+            initial_name = f"{self.current_image_path.stem}_prepared.png"
+            initial_dir = str(self.current_image_path.parent)
+
+        selected_path = filedialog.asksaveasfilename(
+            title="Save prepared image",
+            initialdir=initial_dir,
+            initialfile=initial_name,
+            defaultextension=".png",
+            filetypes=IMAGE_OUTPUT_FILE_TYPES,
+        )
+        if not selected_path:
+            return
+
+        destination = Path(selected_path).expanduser()
+        suffix = destination.suffix.lower()
+        if not suffix:
+            destination = destination.with_suffix(".png")
+            suffix = ".png"
+        if suffix not in (".png", ".jpg", ".jpeg"):
+            messagebox.showerror(
+                "Unsupported output format",
+                "Please save the prepared image as PNG or JPEG.",
+            )
+            return
+
+        try:
+            resolved_destination = destination.resolve()
+            if self.current_image_path is not None and (
+                resolved_destination == self.current_image_path.resolve()
+            ):
+                messagebox.showwarning(
+                    "Original image protected",
+                    "Choose a different filename. The original source image will never be overwritten.",
+                )
+                return
+        except OSError:
+            resolved_destination = destination
+
+        if destination.exists():
+            if not messagebox.askyesno(
+                "Replace existing file?",
+                f"The following file already exists:\n\n{destination}\n\nDo you want to replace it?",
+            ):
+                return
+
+        try:
+            image_to_save = self.output_image
+            if suffix in (".jpg", ".jpeg"):
+                if image_to_save.mode == "RGBA":
+                    background = Image.new("RGB", image_to_save.size, (255, 255, 255))
+                    background.paste(image_to_save, mask=image_to_save.getchannel("A"))
+                    image_to_save = background
+                elif image_to_save.mode not in ("RGB", "L"):
+                    image_to_save = image_to_save.convert("RGB")
+                image_to_save.save(
+                    destination, format="JPEG", quality=95, subsampling=0, optimize=True
+                )
+            else:
+                if image_to_save.mode not in ("RGB", "RGBA", "L", "P"):
+                    image_to_save = image_to_save.convert("RGB")
+                image_to_save.save(destination, format="PNG", optimize=True)
+        except (OSError, ValueError) as error:
+            messagebox.showerror(
+                "Could not save image",
+                f"The prepared image could not be saved.\n\n{error}",
+            )
+            return
+
+        self.image_status.set(
+            f"Saved prepared image: {destination}. The original source file remains unchanged."
+        )
+        messagebox.showinfo(
+            "Image saved",
+            f"Your prepared image was saved successfully:\n\n{destination}",
         )
 
     def reset_output_settings(self) -> None:
