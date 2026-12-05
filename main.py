@@ -518,13 +518,17 @@ class PixelCalculatorApp:
             self.preview_canvas.configure(background=colors["preview"])
         if hasattr(self, "output_canvas"):
             self.output_canvas.configure(background=colors["preview"])
+        if hasattr(self, "info_canvas") and self.info_canvas is not None:
+            self.info_canvas.configure(background=colors["card"])
         if hasattr(self, "theme_button"):
             self.theme_button.configure(text="☾" if self.theme_mode == "light" else "☀")
         if hasattr(self, "calculator_nav_button"):
             self._update_navigation_styles()
         if hasattr(self, "preview_canvas") and self.current_image is not None:
             self._redraw_preview()
-        if hasattr(self, "output_canvas") and self.output_image is not None:
+        if hasattr(self, "output_canvas") and (
+            self.output_image is not None or self.edit_canvas_ready
+        ):
             self._redraw_output_preview()
 
     def toggle_theme(self) -> None:
@@ -756,7 +760,7 @@ class PixelCalculatorApp:
         source_card = ttk.LabelFrame(content, text="Original image", padding=8)
         source_card.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
         source_card.columnconfigure(0, weight=1)
-        source_card.rowconfigure(2, weight=1)
+        source_card.rowconfigure(3, weight=1)
 
         zoom_toolbar = ttk.Frame(source_card)
         zoom_toolbar.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 5))
@@ -792,26 +796,26 @@ class PixelCalculatorApp:
             self.selection_toolbar, text="Finish", width=8,
             command=self.finish_polygon_selection, state="disabled",
         )
-        self.finish_polygon_button.grid(row=0, column=3, sticky="ew", padx=(0, 4))
+        self.finish_polygon_button.grid(row=1, column=0, columnspan=2, sticky="ew", padx=(0, 4), pady=(4, 0))
         self.clear_selection_button = ttk.Button(
             self.selection_toolbar, text="Clear", width=7,
             command=self.clear_selection, state="disabled",
         )
-        self.clear_selection_button.grid(row=0, column=4, sticky="ew")
+        self.clear_selection_button.grid(row=1, column=2, sticky="ew", pady=(4, 0))
 
         self.preview_canvas = tk.Canvas(
             source_card, background="#202b3b", highlightthickness=0,
             width=400, height=320, xscrollincrement=24, yscrollincrement=24,
         )
-        self.preview_canvas.grid(row=2, column=0, sticky="nsew")
+        self.preview_canvas.grid(row=3, column=0, sticky="nsew")
         self.preview_vscroll = ttk.Scrollbar(
             source_card, orient="vertical", command=self.preview_canvas.yview
         )
-        self.preview_vscroll.grid(row=2, column=1, sticky="ns")
+        self.preview_vscroll.grid(row=3, column=1, sticky="ns")
         self.preview_hscroll = ttk.Scrollbar(
             source_card, orient="horizontal", command=self.preview_canvas.xview
         )
-        self.preview_hscroll.grid(row=3, column=0, sticky="ew")
+        self.preview_hscroll.grid(row=4, column=0, sticky="ew")
         self.preview_canvas.configure(
             xscrollcommand=self.preview_hscroll.set,
             yscrollcommand=self.preview_vscroll.set,
@@ -829,7 +833,7 @@ class PixelCalculatorApp:
         ttk.Label(
             source_card, textvariable=self.selection_summary,
             style="CardSubtitle.TLabel", wraplength=480,
-        ).grid(row=4, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        ).grid(row=5, column=0, columnspan=2, sticky="ew", pady=(6, 0))
         self._draw_preview_placeholder()
 
         self.output_card = ttk.LabelFrame(content, text="Output preview", padding=8)
@@ -1167,12 +1171,15 @@ class PixelCalculatorApp:
             self.image_status.set("Drag-and-drop is unavailable here. Use Browse image instead.")
 
     def _draw_preview_placeholder(self) -> None:
+        self.preview_geometry = None
         self.preview_canvas.delete("all")
+        width = max(1, self.preview_canvas.winfo_width())
+        height = max(1, self.preview_canvas.winfo_height())
+        self.preview_canvas.configure(scrollregion=(0, 0, width, height))
         self.preview_canvas.create_text(
-            max(1, self.preview_canvas.winfo_width() // 2),
-            max(1, self.preview_canvas.winfo_height() // 2),
+            width // 2, height // 2,
             text="Your image preview will appear here\n\nBrowse for an image or drag one into this area",
-            fill="#d5deeb",
+            fill=self._theme_colors()["preview_text"],
             font=("Segoe UI", 13),
             justify="center",
         )
