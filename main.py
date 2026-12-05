@@ -1020,9 +1020,11 @@ class PixelCalculatorApp:
         self.generate_preview_button.pack(side="left")
 
         self.canvas_actions = ttk.Frame(self.workflow_actions)
-        ttk.Label(self.canvas_actions, text="Background").pack(side="left", padx=(0, 4))
+        canvas_actions_row1 = ttk.Frame(self.canvas_actions)
+        canvas_actions_row1.pack(fill="x")
+        ttk.Label(canvas_actions_row1, text="Background").pack(side="left", padx=(0, 4))
         self.edit_background_combo = ttk.Combobox(
-            self.canvas_actions, textvariable=self.edit_background,
+            canvas_actions_row1, textvariable=self.edit_background,
             values=["Transparent", "White"], state="readonly", width=12,
         )
         self.edit_background_combo.pack(side="left", padx=(0, 8))
@@ -1030,49 +1032,51 @@ class PixelCalculatorApp:
             "<<ComboboxSelected>>", lambda _event: self._redraw_output_preview()
         )
         ttk.Button(
-            self.canvas_actions, text="Create blank canvas",
+            canvas_actions_row1, text="Create blank canvas",
             style="Accent.TButton", command=self.create_blank_canvas,
         ).pack(side="left", padx=(0, 6))
         self.import_selection_button = ttk.Button(
-            self.canvas_actions, text="Import selection",
+            canvas_actions_row1, text="Import selection",
             command=self.import_selection_to_canvas, state="disabled",
         )
-        self.import_selection_button.pack(side="left", padx=(0, 8))
-
-        ttk.Label(self.canvas_actions, text="Tool").pack(side="left", padx=(0, 4))
+        self.import_selection_button.pack(side="left", padx=(0, 10))
+        ttk.Label(canvas_actions_row1, text="Tool").pack(side="left", padx=(0, 4))
         self.edit_tool_combo = ttk.Combobox(
-            self.canvas_actions, textvariable=self.edit_tool,
+            canvas_actions_row1, textvariable=self.edit_tool,
             values=["Move", "Eraser", "Pen"], state="readonly", width=9,
         )
         self.edit_tool_combo.pack(side="left", padx=(0, 8))
-        ttk.Label(self.canvas_actions, text="Brush px").pack(side="left", padx=(0, 3))
+        ttk.Label(canvas_actions_row1, text="Brush px").pack(side="left", padx=(0, 3))
         self.edit_brush_spinbox = ttk.Spinbox(
-            self.canvas_actions, textvariable=self.edit_brush_size,
+            canvas_actions_row1, textvariable=self.edit_brush_size,
             from_=1, to=500, increment=1, width=5,
         )
-        self.edit_brush_spinbox.pack(side="left", padx=(0, 8))
+        self.edit_brush_spinbox.pack(side="left")
+
+        canvas_actions_row2 = ttk.Frame(self.canvas_actions)
+        canvas_actions_row2.pack(fill="x", pady=(4, 0))
         ttk.Button(
-            self.canvas_actions, text="Scale −",
+            canvas_actions_row2, text="Scale −",
             command=lambda: self.scale_imported_object(0.9),
-        ).pack(side="left", padx=(0, 3))
+        ).pack(side="left", padx=(0, 4))
         ttk.Button(
-            self.canvas_actions, text="Scale +",
+            canvas_actions_row2, text="Scale +",
             command=lambda: self.scale_imported_object(1.1),
-        ).pack(side="left", padx=(0, 5))
+        ).pack(side="left", padx=(0, 8))
         ttk.Button(
-            self.canvas_actions, text="↶ Rotate",
+            canvas_actions_row2, text="↶ Rotate",
             command=lambda: self.rotate_imported_object(-15),
-        ).pack(side="left", padx=(0, 3))
+        ).pack(side="left", padx=(0, 4))
         ttk.Button(
-            self.canvas_actions, text="Rotate ↷",
+            canvas_actions_row2, text="Rotate ↷",
             command=lambda: self.rotate_imported_object(15),
-        ).pack(side="left", padx=(0, 5))
+        ).pack(side="left", padx=(0, 8))
         ttk.Button(
-            self.canvas_actions, text="Remove object",
+            canvas_actions_row2, text="Remove object",
             command=self.remove_imported_object,
         ).pack(side="left", padx=(0, 4))
         ttk.Button(
-            self.canvas_actions, text="Clear pen",
+            canvas_actions_row2, text="Clear pen",
             command=self.clear_canvas_drawing,
         ).pack(side="left")
 
@@ -1313,6 +1317,11 @@ class PixelCalculatorApp:
             return
         canvas_width = max(1, self.preview_canvas.winfo_width())
         canvas_height = max(1, self.preview_canvas.winfo_height())
+        try:
+            old_xview = self.preview_canvas.xview()[0]
+            old_yview = self.preview_canvas.yview()[0]
+        except tk.TclError:
+            old_xview = old_yview = 0.0
         self.preview_canvas.delete("all")
 
         if self.current_image is None or not PIL_AVAILABLE or ImageTk is None or Image is None:
@@ -1350,6 +1359,8 @@ class PixelCalculatorApp:
                 max(canvas_height, display_height + 16),
             )
         )
+        self.preview_canvas.xview_moveto(old_xview)
+        self.preview_canvas.yview_moveto(old_yview)
         self.zoom_label.set(f"{self.preview_zoom * 100:.0f}%")
         self._draw_selection_overlay()
         self._draw_live_selection()
