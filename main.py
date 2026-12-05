@@ -1681,13 +1681,32 @@ class PixelCalculatorApp:
         if not hasattr(self, "output_canvas"):
             return
         self.output_canvas.delete("all")
+        if self.image_workflow == "canvas":
+            text = (
+                "Choose the final canvas size below\n\n"
+                "Then press Create blank canvas"
+            )
+        else:
+            text = "Load an image, choose output settings,\nthen generate an output preview"
         self.output_canvas.create_text(
             max(1, self.output_canvas.winfo_width() // 2),
             max(1, self.output_canvas.winfo_height() // 2),
-            text="Your processed image will appear here\n\nChoose output settings and generate a preview",
-            fill="#d5deeb",
+            text=text,
+            fill=self._theme_colors()["preview_text"],
             font=("Segoe UI", 13),
             justify="center",
+        )
+
+    def _get_canvas_edit_image(self, preview: bool = False):
+        if not self.edit_canvas_ready or self.edit_canvas_size is None:
+            raise ValueError("Create a blank canvas before editing or saving.")
+        return compose_canvas_layers(
+            self.edit_canvas_size,
+            self.edit_background.get(),
+            object_image=self.edit_object_image,
+            object_position=self.edit_object_position,
+            drawing_layer=self.edit_draw_layer,
+            preview_max_side=1600 if preview else None,
         )
 
     def _redraw_output_preview(self, _event=None) -> None:
@@ -1696,20 +1715,282 @@ class PixelCalculatorApp:
         canvas_width = max(1, self.output_canvas.winfo_width())
         canvas_height = max(1, self.output_canvas.winfo_height())
         self.output_canvas.delete("all")
+        self.output_preview_geometry = None
 
-        if self.output_image is None or not PIL_AVAILABLE or ImageTk is None or Image is None:
+        if not PIL_AVAILABLE or ImageTk is None or Image is None:
             self._draw_output_placeholder()
             return
 
-        preview = self.output_image.copy()
-        preview.thumbnail((max(1, canvas_width - 36), max(1, canvas_height - 36)), Image.Resampling.LANCZOS)
+        image_to_preview = None
+        if self.image_workflow == "canvas":
+            if self.edit_canvas_ready:
+                try:
+                    image_to_preview = self._get_canvas_edit_image(preview=True)
+                except (ValueError, RuntimeError) as error:
+                    self.output_summary.set(str(error))
+                    self._draw_output_placeholder()
+                    return
+            else:
+                self._draw_output_placeholder()
+                return
+        elif self.output_image is not None:
+            image_to_preview = self.output_image
+
+        if image_to_preview is None:
+            self._draw_output_placeholder()
+            return
+
+        max_width = max(1, canvas_width - 24)
+        max_height = max(1, canvas_height - 24)
+        display_scale = min(max_width / image_to_preview.width,
+                            max_height / image_to_preview.height)
+        display_width = max(1, int(round(image_to_preview.width * display_scale)))
+        display_height = max(1, int(round(image_to_preview.height * display_scale)))
+        offset_x = (canvas_width - display_width) // 2
+        offset_y = (canvas_height - display_height) // 2
+        self.output_preview_geometry = (
+            offset_x, offset_y, display_width, display_height, display_scale
+        )
+        preview = image_to_preview.resize(
+            (display_width, display_height), Image.Resampling.LANCZOS
+        )
         if preview.mode not in ("RGB", "RGBA"):
             preview = preview.convert("RGBA" if "A" in preview.getbands() else "RGB")
         self.output_photo = ImageTk.PhotoImage(preview)
         self.output_canvas.create_image(
-            canvas_width // 2, canvas_height // 2,
-            image=self.output_photo, anchor="center",
+            offset_x, offset_y, image=self.output_photo, anchor="nw"
         )
+
+    def _output_canvas_to_image_point(self, event_x: float, event_y: float):
+        if not self.edit_canvas_ready or self.output_preview_geometry is None:
+            return None
+        left, top, display_width, display_height, scale = self.output_preview_geometry
+        if not (left <= event_x < left + display_width
+                and top <= event_y < top + display_height):
+            return None
+        canvas_width, canvas_height = self.edit_canvas_size
+        x = int((event_x - left) / scale)
+        y = int((event_y - top) / scale)
+        return (max(0, min(canvas_width - 1, x)),
+                max(0, min(canvas_height - 1, y)))
+
+    def create_blank_canvas(self) -> None:
+        if Image is None:
+            messagebox.showerror("Image support unavailable", "Pillow is required for canvas editing.")
+            return
+        try:
+            width, height = self._get_image_output_dimensions()
+            if width * height > 40_000_000:
+                raise ValueError(
+                    "Canvas Editing is limited to 40 MP to keep editable layers responsive. "
+                    "Choose a smaller canvas size."
+                )
+            self.edit_canvas_size = (width, height)
+            self.edit_draw_layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+            self.edit_object_image = None
+            self.edit_object_position = (0, 0)
+            self.edit_drag_offset = None
+            self.edit_last_point = None
+            self.edit_canvas_ready = True
+            self.output_image = None
+            self.output_is_current = False
+            self.save_output_button.configure(state="normal")
+            self.output_summary.set(
+                f"Blank canvas created: {width:,} × {height:,} px "
+                f"({width * height / 1_000_000:.3f} MP) • {self.edit_background.get()} background"
+            )
+            self.image_status.set(
+                "Blank canvas ready. Select an area in the Original image panel, then press Import selection."
+            )
+            self._redraw_output_preview()
+        except (ValueError, RuntimeError, OSError) as error:
+            messagebox.showerror("Could not create canvas", str(error))
+
+    def import_selection_to_canvas(self) -> None:
+        if not self.edit_canvas_ready or self.edit_canvas_size is None:
+            messagebox.showwarning(
+                "Create a canvas first", "Choose the final output size and create a blank canvas first."
+            )
+            return
+        if self.current_image is None or self.selection_mask is None:
+            messagebox.showwarning(
+                "No selection", "Select an area in the Original image panel before importing it."
+            )
+            return
+        try:
+            imported, _bounds = extract_selected_object(
+                self.current_image, self.selection_mask
+            )
+            canvas_width, canvas_height = self.edit_canvas_size
+            maximum_width = max(1, int(canvas_width * 0.72))
+            maximum_height = max(1, int(canvas_height * 0.72))
+            scale = min(1.0, maximum_width / imported.width,
+                        maximum_height / imported.height)
+            if scale < 1.0:
+                imported = imported.resize(
+                    (max(1, int(round(imported.width * scale))),
+                     max(1, int(round(imported.height * scale)))),
+                    Image.Resampling.LANCZOS,
+                )
+            self.edit_object_image = imported
+            self.edit_object_position = (
+                (canvas_width - imported.width) // 2,
+                (canvas_height - imported.height) // 2,
+            )
+            self.edit_tool.set("Move")
+            self.output_summary.set(
+                f"Selection imported: {imported.width:,} × {imported.height:,} px. "
+                "Drag it in the canvas preview to position it."
+            )
+            self.image_status.set(
+                "Selection imported. Move it with the Move tool, resize or rotate it, or use Eraser and Pen."
+            )
+            self.save_output_button.configure(state="normal")
+            self._redraw_output_preview()
+        except (ValueError, RuntimeError, OSError) as error:
+            messagebox.showerror("Could not import selection", str(error))
+
+    def _canvas_edit_mouse_down(self, event) -> str:
+        if self.image_workflow != "canvas" or not self.edit_canvas_ready:
+            return "break"
+        point = self._output_canvas_to_image_point(event.x, event.y)
+        if point is None:
+            return "break"
+
+        tool = self.edit_tool.get()
+        if tool == "Move":
+            if self.edit_object_image is None:
+                self.image_status.set("Import a selection before using the Move tool.")
+                return "break"
+            x, y = self.edit_object_position
+            if x <= point[0] < x + self.edit_object_image.width and y <= point[1] < y + self.edit_object_image.height:
+                self.edit_drag_offset = (point[0] - x, point[1] - y)
+                self.image_status.set("Moving imported selection. Release the mouse to place it.")
+            else:
+                self.image_status.set("Click inside the imported object to move it.")
+            return "break"
+
+        if tool == "Eraser":
+            self._erase_object_at(point)
+        elif tool == "Pen":
+            self.edit_last_point = point
+            self._draw_pen_stroke(point, point)
+        return "break"
+
+    def _canvas_edit_mouse_drag(self, event) -> str:
+        if self.image_workflow != "canvas" or not self.edit_canvas_ready:
+            return "break"
+        point = self._output_canvas_to_image_point(event.x, event.y)
+        if point is None:
+            return "break"
+
+        tool = self.edit_tool.get()
+        if tool == "Move" and self.edit_drag_offset is not None:
+            self.edit_object_position = (
+                point[0] - self.edit_drag_offset[0],
+                point[1] - self.edit_drag_offset[1],
+            )
+            self._redraw_output_preview()
+        elif tool == "Eraser":
+            self._erase_object_at(point)
+        elif tool == "Pen":
+            if self.edit_last_point is not None:
+                self._draw_pen_stroke(self.edit_last_point, point)
+            self.edit_last_point = point
+        return "break"
+
+    def _canvas_edit_mouse_up(self, _event=None) -> str:
+        self.edit_drag_offset = None
+        self.edit_last_point = None
+        return "break"
+
+    def _get_brush_size(self) -> int:
+        try:
+            value = int(float(self.edit_brush_size.get()))
+        except (ValueError, TypeError):
+            value = 24
+        return max(1, min(500, value))
+
+    def _erase_object_at(self, canvas_point: tuple[int, int]) -> None:
+        if self.edit_object_image is None or ImageDraw is None:
+            self.image_status.set("Import a selection before using the Eraser.")
+            return
+        x = canvas_point[0] - self.edit_object_position[0]
+        y = canvas_point[1] - self.edit_object_position[1]
+        if not (0 <= x < self.edit_object_image.width and 0 <= y < self.edit_object_image.height):
+            return
+        radius = max(1, self._get_brush_size() // 2)
+        draw = ImageDraw.Draw(self.edit_object_image)
+        draw.ellipse((x - radius, y - radius, x + radius, y + radius),
+                     fill=(0, 0, 0, 0))
+        self._redraw_output_preview()
+
+    def _draw_pen_stroke(
+        self, start: tuple[int, int], end: tuple[int, int]
+    ) -> None:
+        if self.edit_draw_layer is None or ImageDraw is None:
+            return
+        brush = self._get_brush_size()
+        draw = ImageDraw.Draw(self.edit_draw_layer)
+        color = (25, 25, 25, 255)
+        draw.line((start, end), fill=color, width=brush)
+        radius = max(1, brush // 2)
+        draw.ellipse((start[0] - radius, start[1] - radius,
+                      start[0] + radius, start[1] + radius), fill=color)
+        draw.ellipse((end[0] - radius, end[1] - radius,
+                      end[0] + radius, end[1] + radius), fill=color)
+        self._redraw_output_preview()
+
+    def scale_imported_object(self, factor: float) -> None:
+        if self.edit_object_image is None or Image is None:
+            self.image_status.set("Import a selection before resizing it.")
+            return
+        center_x = self.edit_object_position[0] + self.edit_object_image.width / 2
+        center_y = self.edit_object_position[1] + self.edit_object_image.height / 2
+        width = max(1, int(round(self.edit_object_image.width * factor)))
+        height = max(1, int(round(self.edit_object_image.height * factor)))
+        if width * height > MAX_OUTPUT_PIXELS:
+            messagebox.showwarning("Object too large", "This resize would exceed the image safety limit.")
+            return
+        self.edit_object_image = self.edit_object_image.resize(
+            (width, height), Image.Resampling.LANCZOS
+        )
+        self.edit_object_position = (
+            int(round(center_x - width / 2)), int(round(center_y - height / 2))
+        )
+        self._redraw_output_preview()
+
+    def rotate_imported_object(self, degrees: float) -> None:
+        if self.edit_object_image is None or Image is None:
+            self.image_status.set("Import a selection before rotating it.")
+            return
+        center_x = self.edit_object_position[0] + self.edit_object_image.width / 2
+        center_y = self.edit_object_position[1] + self.edit_object_image.height / 2
+        rotated = self.edit_object_image.rotate(
+            degrees, resample=Image.Resampling.BICUBIC, expand=True
+        )
+        self.edit_object_image = rotated
+        self.edit_object_position = (
+            int(round(center_x - rotated.width / 2)),
+            int(round(center_y - rotated.height / 2)),
+        )
+        self._redraw_output_preview()
+
+    def remove_imported_object(self) -> None:
+        self.edit_object_image = None
+        self.edit_object_position = (0, 0)
+        self._redraw_output_preview()
+        if self.edit_canvas_ready:
+            self.image_status.set("Imported object removed. The blank canvas and pen layer are preserved.")
+
+    def clear_canvas_drawing(self) -> None:
+        if not self.edit_canvas_ready or self.edit_canvas_size is None or Image is None:
+            return
+        self.edit_draw_layer = Image.new(
+            "RGBA", self.edit_canvas_size, (0, 0, 0, 0)
+        )
+        self._redraw_output_preview()
+        self.image_status.set("Pen strokes cleared.")
 
     def _toggle_output_size_mode(self, _event=None) -> None:
         mode = self.output_size_mode.get()
