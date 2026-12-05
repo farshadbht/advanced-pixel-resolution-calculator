@@ -245,64 +245,6 @@ def create_image_output(
     return canvas
 
 
-    source_image,
-    target_width: int,
-    target_height: int,
-    fit_mode: str,
-):
-    """Create a resized working copy without changing the source image."""
-    if Image is None:
-        raise RuntimeError("Pillow is required for image processing.")
-
-    if fit_mode not in IMAGE_FIT_MODES:
-        raise ValueError("Choose Crop to fit, Fit inside, or Stretch.")
-
-    has_alpha = "A" in source_image.getbands() or "transparency" in source_image.info
-    if has_alpha:
-        working = source_image.convert("RGBA")
-        background = (0, 0, 0, 0)
-    elif source_image.mode == "L":
-        working = source_image.copy()
-        background = 255
-    else:
-        working = source_image.convert("RGB")
-        background = (255, 255, 255)
-
-    resampling = Image.Resampling.LANCZOS
-
-    if fit_mode == "Stretch":
-        return working.resize((target_width, target_height), resampling)
-
-    if fit_mode == "Crop to fit":
-        source_width, source_height = working.size
-        target_ratio = target_width / target_height
-        source_ratio = source_width / source_height
-
-        if source_ratio > target_ratio:
-            crop_width = max(1, min(source_width, int(round(source_height * target_ratio))))
-            left = (source_width - crop_width) // 2
-            crop_box = (left, 0, left + crop_width, source_height)
-        else:
-            crop_height = max(1, min(source_height, int(round(source_width / target_ratio))))
-            top = (source_height - crop_height) // 2
-            crop_box = (0, top, source_width, top + crop_height)
-
-        cropped = working.crop(crop_box)
-        return cropped.resize((target_width, target_height), resampling)
-
-    # Fit inside: preserve the entire source, placing it on a canvas with
-    # the requested dimensions. Transparent sources retain transparency;
-    # opaque sources receive a neutral white background.
-    scale = min(target_width / working.width, target_height / working.height)
-    fitted_width = max(1, min(target_width, int(round(working.width * scale))))
-    fitted_height = max(1, min(target_height, int(round(working.height * scale))))
-    fitted = working.resize((fitted_width, fitted_height), resampling)
-    canvas = Image.new(working.mode, (target_width, target_height), background)
-    offset = ((target_width - fitted_width) // 2, (target_height - fitted_height) // 2)
-    canvas.paste(fitted, offset)
-    return canvas
-
-
 def build_root() -> tuple[tk.Tk, bool]:
     """Create a Tk root and enable native drag-and-drop when available."""
     if DND_AVAILABLE and TkinterDnD is not None:
@@ -404,7 +346,6 @@ class PixelCalculatorApp:
     def _apply_theme(self) -> None:
         colors = self._theme_colors()
         style = self.style
-
         style.configure("TFrame", background=colors["background"])
         style.configure("Card.TFrame", background=colors["card"])
         style.configure("TLabel", background=colors["background"],
@@ -490,28 +431,6 @@ class PixelCalculatorApp:
             f"{'Dark' if self.theme_mode == 'dark' else 'Light'} mode enabled."
         )
 
-
-        style = ttk.Style()
-        try:
-            style.theme_use("clam")
-        except tk.TclError:
-            pass
-        style.configure("TFrame", background="#f3f5f8")
-        style.configure("Card.TFrame", background="#ffffff")
-        style.configure("TLabel", background="#f3f5f8", foreground="#253247", font=("Segoe UI", 10))
-        style.configure("Card.TLabel", background="#ffffff", foreground="#253247", font=("Segoe UI", 10))
-        style.configure("Title.TLabel", background="#f3f5f8", foreground="#17243a", font=("Segoe UI", 19, "bold"))
-        style.configure("Subtitle.TLabel", background="#f3f5f8", foreground="#64748b", font=("Segoe UI", 9))
-        style.configure("Section.TLabel", background="#ffffff", foreground="#17243a", font=("Segoe UI", 12, "bold"))
-        style.configure("Value.TLabel", background="#ffffff", foreground="#1457b8", font=("Segoe UI", 17, "bold"))
-        style.configure("TCombobox", padding=6, font=("Segoe UI", 10))
-        style.configure("TEntry", padding=6, font=("Segoe UI", 10))
-        style.configure("TButton", padding=(12, 7), font=("Segoe UI", 10))
-        style.configure("Accent.TButton", background="#2163c5", foreground="#ffffff")
-        style.map("Accent.TButton", background=[("active", "#174fa5")])
-        style.configure("TNotebook", background="#f3f5f8", borderwidth=0)
-        style.configure("TNotebook.Tab", padding=(18, 9), font=("Segoe UI", 10, "bold"))
-
     def _build_interface(self) -> None:
         outer = ttk.Frame(self.root, padding=18)
         outer.pack(fill="both", expand=True)
@@ -533,7 +452,6 @@ class PixelCalculatorApp:
         )
         self.theme_button.pack(side="right", padx=(12, 0), anchor="center")
 
-        # Large workspace buttons replace the old notebook tabs.
         navigation = ttk.Frame(outer)
         navigation.pack(fill="x", pady=(0, 12))
         self.calculator_nav_button = ttk.Button(
@@ -579,28 +497,6 @@ class PixelCalculatorApp:
         else:
             self.image_tab.pack(fill="both", expand=True)
         self._update_navigation_styles()
-
-
-        outer = ttk.Frame(self.root, padding=18)
-        outer.pack(fill="both", expand=True)
-
-        ttk.Label(outer, text=APP_TITLE, style="Title.TLabel").pack(anchor="w")
-        ttk.Label(
-            outer,
-            text="Resolution planning and image preparation for your AI workflows.",
-            style="Subtitle.TLabel",
-        ).pack(anchor="w", pady=(3, 14))
-
-        self.notebook = ttk.Notebook(outer)
-        self.notebook.pack(fill="both", expand=True)
-
-        self.calculator_tab = ttk.Frame(self.notebook)
-        self.image_tab = ttk.Frame(self.notebook)
-        self.notebook.add(self.calculator_tab, text="Resolution Calculator")
-        self.notebook.add(self.image_tab, text="Image Editor")
-
-        self._build_calculator_tab()
-        self._build_image_tab()
 
     # ------------------------------------------------------------------
     # Existing calculator tab — workflow and calculation behavior kept.
@@ -1123,7 +1019,6 @@ class PixelCalculatorApp:
         offset_x = (canvas_width - display_width) // 2
         offset_y = (canvas_height - display_height) // 2
         self.preview_geometry = (offset_x, offset_y, display_width, display_height)
-
         self.preview_photo = ImageTk.PhotoImage(preview)
         self.preview_canvas.create_image(offset_x, offset_y, image=self.preview_photo, anchor="nw")
         self._draw_selection_overlay()
@@ -1361,35 +1256,6 @@ class PixelCalculatorApp:
         self._mark_output_settings_dirty()
         self.image_status.set("Selection cleared. The whole original image will be used.")
         self._redraw_preview()
-
-
-        if not hasattr(self, "preview_canvas"):
-            return
-        canvas_width = max(1, self.preview_canvas.winfo_width())
-        canvas_height = max(1, self.preview_canvas.winfo_height())
-        self.preview_canvas.delete("all")
-
-        if self.current_image is None or not PIL_AVAILABLE or ImageTk is None or Image is None:
-            self._draw_preview_placeholder()
-            return
-
-        available_width = max(1, canvas_width - 36)
-        available_height = max(1, canvas_height - 36)
-        preview = self.current_image.copy()
-        preview.thumbnail((available_width, available_height), Image.Resampling.LANCZOS)
-        if preview.mode not in ("RGB", "RGBA"):
-            if "transparency" in preview.info:
-                preview = preview.convert("RGBA")
-            else:
-                preview = preview.convert("RGB")
-
-        self.preview_photo = ImageTk.PhotoImage(preview)
-        self.preview_canvas.create_image(
-            canvas_width // 2,
-            canvas_height // 2,
-            image=self.preview_photo,
-            anchor="center",
-        )
 
     def clear_image(self) -> None:
         self.current_image = None
