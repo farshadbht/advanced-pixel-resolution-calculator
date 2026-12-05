@@ -232,11 +232,28 @@ class MainWindowSmokeTests(unittest.TestCase):
         self.assertEqual(self.app.edit_canvas_size, (640, 480))
 
         self.app.current_image = Image.new("RGB", (100, 80), (120, 80, 40))
-        mask = Image.new("L", self.app.current_image.size, 0)
-        ImageDraw.Draw(mask).rectangle((10, 10, 60, 60), fill=255)
-        self.app.selection_mask = mask
+        self.app._create_selection("Rectangle", [(10, 10), (60, 60)])
+        self.assertTrue(self.app.edit_canvas_ready)
         self.app.import_selection_to_canvas()
         self.assertIsNotNone(self.app.edit_object_image)
+
+        object_center = (
+            self.app.edit_object_position[0] + self.app.edit_object_image.width // 2,
+            self.app.edit_object_position[1] + self.app.edit_object_image.height // 2,
+        )
+        self.assertGreater(
+            self.app.edit_object_image.getpixel(
+                (self.app.edit_object_image.width // 2, self.app.edit_object_image.height // 2)
+            )[3],
+            0,
+        )
+        self.app._erase_object_at(object_center)
+        self.assertEqual(
+            self.app.edit_object_image.getpixel(
+                (self.app.edit_object_image.width // 2, self.app.edit_object_image.height // 2)
+            )[3],
+            0,
+        )
 
         original_width = self.app.edit_object_image.width
         self.app.scale_imported_object(1.1)
