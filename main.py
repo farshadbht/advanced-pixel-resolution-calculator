@@ -1627,7 +1627,6 @@ class PixelCalculatorApp:
         )
         self.clear_selection_button.configure(state="normal")
         self.import_selection_button.configure(state="normal")
-        self._mark_output_settings_dirty()
         self.image_status.set(
             f"{tool_name} selection created. Press Import selection to place it on the canvas."
         )
