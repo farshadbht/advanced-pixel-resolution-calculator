@@ -2,7 +2,7 @@
 
 A lightweight, offline Windows desktop utility for planning image dimensions and preparing reference images for image-generation workflows.
 
-## Current features (v0.4.1)
+## Current features (v0.4.2)
 
 ### Resolution Calculator
 
