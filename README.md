@@ -2,7 +2,7 @@
 
 A lightweight, offline Windows desktop utility for planning image dimensions and preparing reference images for image-generation workflows.
 
-## Current features (v0.4.0)
+## Current features (v0.4.1)
 
 ### Resolution Calculator
 
@@ -37,11 +37,14 @@ A lightweight, offline Windows desktop utility for planning image dimensions and
   - **Fit inside:** preserves the entire image and centers it on a white or transparent canvas
   - **Stretch:** fills the requested dimensions and may distort the image
 - Generate an output preview in memory and see its actual dimensions and megapixels
+- Save the prepared result as PNG or JPEG
+- Transparent pixels are retained in PNG; for JPEG, transparent areas are composited onto white
+- The application prevents saving over the currently loaded original file
 - Output generation is limited to 100 MP as a memory-safety guard
 - Processing uses a high-quality Lanczos resize
 - The loaded original image and original file remain unchanged
 
-Selections, free-form/polygonal lasso, erasing, image enhancement, and exporting will be added in later stages. Stage 2 currently creates a preview only; it does not save an output file.
+Selection tools, free-form/polygonal lasso, erasing, and image enhancement will be added in later stages. Stage 2 includes basic single-image PNG/JPEG saving; more advanced export controls can be added later.
 
 ## Technology and dependencies
 
