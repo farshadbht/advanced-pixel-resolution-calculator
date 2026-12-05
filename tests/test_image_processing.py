@@ -6,6 +6,8 @@ from PIL import Image, ImageDraw
 from main import (
     calculate_image_output_dimensions,
     create_image_output,
+    extract_selected_object,
+    compose_canvas_layers,
     PixelCalculatorApp,
 )
 
@@ -81,6 +83,61 @@ class ImageProcessingTests(unittest.TestCase):
         self.assertEqual(height % 32, 0)
 
 
+
+
+class CanvasEditingHelperTests(unittest.TestCase):
+    def setUp(self):
+        self.source = Image.new("RGB", (100, 80), (180, 90, 40))
+        self.mask = Image.new("L", self.source.size, 0)
+        ImageDraw.Draw(self.mask).polygon(
+            [(10, 10), (70, 10), (60, 60), (10, 70)], fill=255
+        )
+
+    def test_extract_selected_object_preserves_irregular_transparency(self):
+        cutout, bounds = extract_selected_object(self.source, self.mask)
+        self.assertEqual(bounds, self.mask.getbbox())
+        self.assertEqual(cutout.size, (bounds[2] - bounds[0], bounds[3] - bounds[1]))
+        self.assertEqual(cutout.mode, "RGBA")
+        self.assertGreater(cutout.getchannel("A").getbbox()[0], -1)
+        self.assertEqual(cutout.getpixel((cutout.width - 1, cutout.height - 1))[3], 0)
+
+    def test_extract_selected_object_rejects_empty_mask(self):
+        empty = Image.new("L", self.source.size, 0)
+        with self.assertRaises(ValueError):
+            extract_selected_object(self.source, empty)
+
+    def test_transparent_canvas_composites_object_and_pen_layer(self):
+        cutout, _ = extract_selected_object(self.source, self.mask)
+        pen = Image.new("RGBA", (160, 120), (0, 0, 0, 0))
+        ImageDraw.Draw(pen).line((5, 5, 30, 5), fill=(20, 20, 20, 255), width=3)
+        result = compose_canvas_layers(
+            (160, 120), "Transparent",
+            object_image=cutout, object_position=(50, 20),
+            drawing_layer=pen,
+        )
+        self.assertEqual(result.mode, "RGBA")
+        self.assertEqual(result.size, (160, 120))
+        self.assertEqual(result.getpixel((0, 119))[3], 0)
+        self.assertGreater(result.getpixel((10, 5))[3], 0)
+        self.assertGreater(result.getpixel((60, 30))[3], 0)
+
+    def test_white_canvas_has_an_opaque_white_background(self):
+        result = compose_canvas_layers((90, 60), "White")
+        self.assertEqual(result.mode, "RGB")
+        self.assertEqual(result.getpixel((0, 0)), (255, 255, 255))
+
+    def test_canvas_composition_clips_objects_outside_canvas(self):
+        object_image = Image.new("RGBA", (30, 30), (200, 30, 30, 255))
+        result = compose_canvas_layers(
+            (40, 40), "Transparent",
+            object_image=object_image, object_position=(-10, -10),
+        )
+        self.assertEqual(result.size, (40, 40))
+        self.assertEqual(result.getpixel((0, 0)), (200, 30, 30, 255))
+        self.assertEqual(result.getpixel((39, 39))[3], 0)
+
+
+
 class MainWindowSmokeTests(unittest.TestCase):
     def setUp(self):
         self.root = tk.Tk()
@@ -130,6 +187,84 @@ class MainWindowSmokeTests(unittest.TestCase):
 
         self.app.clear_selection()
         self.assertIsNone(self.app.selection_mask)
+
+
+
+    def test_image_workflow_switches_show_only_relevant_controls(self):
+        self.assertEqual(self.app.image_workflow, "resolution")
+        self.assertEqual(self.app.resolution_actions.winfo_manager(), "pack")
+        self.assertEqual(self.app.canvas_actions.winfo_manager(), "")
+
+        self.app.set_image_workflow("canvas")
+        self.assertEqual(self.app.image_workflow, "canvas")
+        self.assertEqual(self.app.canvas_actions.winfo_manager(), "pack")
+        self.assertEqual(self.app.selection_toolbar.winfo_manager(), "grid")
+        self.assertEqual(self.app.resolution_actions.winfo_manager(), "")
+
+        self.app.set_image_workflow("resolution")
+        self.assertEqual(self.app.canvas_actions.winfo_manager(), "")
+        self.assertEqual(self.app.selection_toolbar.winfo_manager(), "")
+
+    def test_original_preview_zoom_buttons_change_zoom_factor(self):
+        self.app.current_image = Image.new("RGB", (800, 600), (90, 120, 160))
+        self.app.preview_canvas.configure(width=320, height=220)
+        self.root.update_idletasks()
+        self.app._redraw_preview()
+        fit_scale = self.app.preview_scale
+
+        self.app.zoom_original(1)
+        self.assertAlmostEqual(self.app.preview_zoom, 1.25)
+        self.assertGreater(self.app.preview_scale, fit_scale)
+        self.assertEqual(self.app.zoom_label.get(), "125%")
+
+        self.app.reset_original_zoom()
+        self.assertAlmostEqual(self.app.preview_zoom, 1.0)
+
+    def test_canvas_workflow_imports_and_edits_selection(self):
+        self.app.set_image_workflow("canvas")
+        self.app.output_size_mode.set("Exact dimensions")
+        self.app.output_target_width.set("640")
+        self.app.output_target_height.set("480")
+        self.app.output_divisibility.set("None")
+        self.app._toggle_output_size_mode()
+        self.app.create_blank_canvas()
+        self.assertTrue(self.app.edit_canvas_ready)
+        self.assertEqual(self.app.edit_canvas_size, (640, 480))
+
+        self.app.current_image = Image.new("RGB", (100, 80), (120, 80, 40))
+        mask = Image.new("L", self.app.current_image.size, 0)
+        ImageDraw.Draw(mask).rectangle((10, 10, 60, 60), fill=255)
+        self.app.selection_mask = mask
+        self.app.import_selection_to_canvas()
+        self.assertIsNotNone(self.app.edit_object_image)
+
+        original_width = self.app.edit_object_image.width
+        self.app.scale_imported_object(1.1)
+        self.assertGreater(self.app.edit_object_image.width, original_width)
+
+        original_center = (
+            self.app.edit_object_position[0] + self.app.edit_object_image.width / 2,
+            self.app.edit_object_position[1] + self.app.edit_object_image.height / 2,
+        )
+        self.app.rotate_imported_object(15)
+        new_center = (
+            self.app.edit_object_position[0] + self.app.edit_object_image.width / 2,
+            self.app.edit_object_position[1] + self.app.edit_object_image.height / 2,
+        )
+        self.assertAlmostEqual(original_center[0], new_center[0], delta=2)
+        self.assertAlmostEqual(original_center[1], new_center[1], delta=2)
+
+        self.app._draw_pen_stroke((20, 20), (80, 20))
+        self.assertGreater(self.app.edit_draw_layer.getpixel((50, 20))[3], 0)
+
+        transparent_result = self.app._get_canvas_edit_image()
+        self.assertEqual(transparent_result.mode, "RGBA")
+        self.assertEqual(transparent_result.size, (640, 480))
+
+        self.app.edit_background.set("White")
+        white_result = self.app._get_canvas_edit_image()
+        self.assertEqual(white_result.mode, "RGB")
+        self.assertEqual(white_result.getpixel((0, 0)), (255, 255, 255))
 
 
 if __name__ == "__main__":
