@@ -2,7 +2,7 @@
 
 A lightweight, offline Windows desktop utility for planning image dimensions and preparing reference images for image-generation workflows.
 
-## Current features (v0.3.0)
+## Current features (v0.4.0)
 
 ### Resolution Calculator
 
@@ -16,23 +16,37 @@ A lightweight, offline Windows desktop utility for planning image dimensions and
 - Copy calculated resolution to the clipboard
 - Reset controls to defaults
 
-### Image Editor — Stage 1
+### Image Editor — Stage 1: Load and inspect
 
 - Open an image with the Browse image button
-- Drag and drop an image into the preview area on the packaged Windows build
-- Display a scaled preview while keeping the decoded source image at its original dimensions in memory
+- Drag and drop an image into the original preview area on the packaged Windows build
 - Show filename, resolution, megapixels, file size, format, aspect ratio, color mode, frame count, DPI (when present), and file location
 - Clear the currently loaded image
-- Supports common PNG, JPEG, WebP, BMP, TIFF, and GIF files (depending on the installed Pillow format support)
+- Supports common PNG, JPEG, WebP, BMP, TIFF, and GIF files (depending on installed Pillow format support)
 - Applies EXIF orientation for correct viewing
 - Never overwrites or changes the original image file
 
-The Image Editor is being developed in stages. Stage 1 only loads, previews, and reports image information. Cropping, selections, resizing, erasing, image enhancement, and exporting are not included yet.
+### Image Editor — Stage 2: Resolution and aspect-ratio processing
+
+- Preview the original and processed image side by side
+- Choose a target megapixel size with a preset or custom aspect ratio
+- Or enter exact output width and height
+- Optionally make output dimensions divisible by 8, 16, 32, or 64, or choose no forced divisibility
+- Choose one of three fitting methods:
+  - **Crop to fit:** center-crops excess edges to fill the requested dimensions
+  - **Fit inside:** preserves the entire image and centers it on a white or transparent canvas
+  - **Stretch:** fills the requested dimensions and may distort the image
+- Generate an output preview in memory and see its actual dimensions and megapixels
+- Output generation is limited to 100 MP as a memory-safety guard
+- Processing uses a high-quality Lanczos resize
+- The loaded original image and original file remain unchanged
+
+Selections, free-form/polygonal lasso, erasing, image enhancement, and exporting will be added in later stages. Stage 2 currently creates a preview only; it does not save an output file.
 
 ## Technology and dependencies
 
 - Python 3.13 and Tkinter for the desktop interface
-- Pillow for image reading and preview rendering
+- Pillow for image reading, resizing, and preview rendering
 - tkinterdnd2 for native file drag-and-drop
 - PyInstaller for creating the Windows executable
 
