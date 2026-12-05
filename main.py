@@ -716,22 +716,33 @@ class PixelCalculatorApp:
     # Stage 1 image workspace: loading, display and source information.
     # ------------------------------------------------------------------
     def _build_image_tab(self) -> None:
-        outer = ttk.Frame(self.image_tab, padding=14)
+        outer = ttk.Frame(self.image_tab, padding=12)
         outer.pack(fill="both", expand=True)
 
         toolbar = ttk.Frame(outer)
-        toolbar.pack(fill="x", pady=(0, 10))
-        ttk.Button(
-            toolbar, text="Browse image…", style="Accent.TButton", command=self.browse_image
-        ).pack(side="left")
+        toolbar.pack(fill="x", pady=(0, 8))
+        ttk.Button(toolbar, text="Browse image…", style="Accent.TButton",
+                   command=self.browse_image).pack(side="left")
         ttk.Button(toolbar, text="Clear image", command=self.clear_image).pack(
-            side="left", padx=(8, 0)
+            side="left", padx=(7, 0)
         )
-        ttk.Label(
-            toolbar,
-            text="Stage 3: select an area, then prepare its resolution and aspect ratio",
-            style="Subtitle.TLabel",
-        ).pack(side="right", padx=(8, 0))
+        ttk.Label(toolbar, text="Choose a workflow for your image",
+                  style="Subtitle.TLabel").pack(side="right", padx=(8, 0))
+
+        workflow_bar = ttk.Frame(outer)
+        workflow_bar.pack(fill="x", pady=(0, 10))
+        self.resolution_workflow_button = ttk.Button(
+            workflow_bar, text="A  •  Resolution Change",
+            style="NavActive.TButton",
+            command=lambda: self.set_image_workflow("resolution"),
+        )
+        self.resolution_workflow_button.pack(side="left", padx=(0, 8))
+        self.canvas_workflow_button = ttk.Button(
+            workflow_bar, text="B  •  Canvas Editing",
+            style="Nav.TButton",
+            command=lambda: self.set_image_workflow("canvas"),
+        )
+        self.canvas_workflow_button.pack(side="left")
 
         content = ttk.Frame(outer)
         content.pack(fill="both", expand=True)
@@ -740,42 +751,71 @@ class PixelCalculatorApp:
         content.columnconfigure(2, weight=0)
         content.rowconfigure(0, weight=1)
 
+        # Original image panel: compact tool rows, scrollable source viewport,
+        # and a summary. Controls stay inside the section when the window shrinks.
         source_card = ttk.LabelFrame(content, text="Original image", padding=8)
-        source_card.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
-        source_card.rowconfigure(1, weight=1)
+        source_card.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
         source_card.columnconfigure(0, weight=1)
+        source_card.rowconfigure(2, weight=1)
 
-        selection_toolbar = ttk.Frame(source_card)
-        selection_toolbar.grid(row=0, column=0, sticky="ew", pady=(0, 7))
+        zoom_toolbar = ttk.Frame(source_card)
+        zoom_toolbar.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 5))
+        ttk.Button(zoom_toolbar, text="−", width=3,
+                   command=lambda: self.zoom_original(-1)).pack(side="left", padx=(0, 4))
+        self.zoom_label = tk.StringVar(value="100%")
+        ttk.Label(zoom_toolbar, textvariable=self.zoom_label,
+                  style="CardSubtitle.TLabel").pack(side="left", padx=4)
+        ttk.Button(zoom_toolbar, text="+", width=3,
+                   command=lambda: self.zoom_original(1)).pack(side="left", padx=(4, 4))
+        ttk.Button(zoom_toolbar, text="Fit", width=5,
+                   command=self.reset_original_zoom).pack(side="left")
+
+        self.selection_toolbar = ttk.Frame(source_card)
+        self.selection_toolbar.grid(row=1, column=0, columnspan=2,
+                                    sticky="ew", pady=(0, 5))
         self.selection_tool_buttons = {}
-        for button_text, tool_name in (
-            ("Rectangular Marquee", "Rectangle"),
-            ("Free-form Lasso", "Free-form Lasso"),
-            ("Polygonal Lasso", "Polygonal Lasso"),
-        ):
+        for column, (button_text, tool_name) in enumerate((
+            ("Rectangle", "Rectangle"),
+            ("Free Lasso", "Free-form Lasso"),
+            ("Polygon", "Polygonal Lasso"),
+        )):
             button = ttk.Button(
-                selection_toolbar, text=button_text,
-                style="SelectionActive.TButton" if tool_name == "Rectangle" else "Selection.TButton",
+                self.selection_toolbar, text=button_text, width=11,
+                style="SelectionActive.TButton" if tool_name == "Rectangle"
+                else "Selection.TButton",
                 command=lambda selected=tool_name: self._set_selection_tool(selected),
             )
-            button.pack(side="left", padx=(0, 5))
+            button.grid(row=0, column=column, sticky="ew", padx=(0, 4))
+            self.selection_toolbar.columnconfigure(column, weight=1)
             self.selection_tool_buttons[tool_name] = button
-
         self.finish_polygon_button = ttk.Button(
-            selection_toolbar, text="Finish polygon",
+            self.selection_toolbar, text="Finish", width=8,
             command=self.finish_polygon_selection, state="disabled",
         )
-        self.finish_polygon_button.pack(side="left", padx=(4, 5))
+        self.finish_polygon_button.grid(row=0, column=3, sticky="ew", padx=(0, 4))
         self.clear_selection_button = ttk.Button(
-            selection_toolbar, text="Clear selection",
+            self.selection_toolbar, text="Clear", width=7,
             command=self.clear_selection, state="disabled",
         )
-        self.clear_selection_button.pack(side="left")
+        self.clear_selection_button.grid(row=0, column=4, sticky="ew")
 
         self.preview_canvas = tk.Canvas(
-            source_card, background="#202b3b", highlightthickness=0, width=440, height=330
+            source_card, background="#202b3b", highlightthickness=0,
+            width=400, height=320, xscrollincrement=24, yscrollincrement=24,
         )
-        self.preview_canvas.grid(row=1, column=0, sticky="nsew")
+        self.preview_canvas.grid(row=2, column=0, sticky="nsew")
+        self.preview_vscroll = ttk.Scrollbar(
+            source_card, orient="vertical", command=self.preview_canvas.yview
+        )
+        self.preview_vscroll.grid(row=2, column=1, sticky="ns")
+        self.preview_hscroll = ttk.Scrollbar(
+            source_card, orient="horizontal", command=self.preview_canvas.xview
+        )
+        self.preview_hscroll.grid(row=3, column=0, sticky="ew")
+        self.preview_canvas.configure(
+            xscrollcommand=self.preview_hscroll.set,
+            yscrollcommand=self.preview_vscroll.set,
+        )
         self.preview_canvas.bind("<Configure>", self._redraw_preview)
         self.preview_canvas.bind("<ButtonPress-1>", self._selection_mouse_down)
         self.preview_canvas.bind("<B1-Motion>", self._selection_mouse_drag)
@@ -783,40 +823,79 @@ class PixelCalculatorApp:
         self.preview_canvas.bind("<Button-3>", self._finish_polygon_event)
         self.preview_canvas.bind("<Double-Button-1>", self._finish_polygon_event)
         self.preview_canvas.bind("<Motion>", self._selection_mouse_move)
-        self.preview_canvas.bind("<Return>", self._finish_polygon_event)
+        self.preview_canvas.bind("<MouseWheel>", self._on_original_mousewheel)
+        self.preview_canvas.bind("<Button-4>", self._on_original_mousewheel)
+        self.preview_canvas.bind("<Button-5>", self._on_original_mousewheel)
         ttk.Label(
             source_card, textvariable=self.selection_summary,
-            style="CardSubtitle.TLabel", wraplength=560,
-        ).grid(row=2, column=0, sticky="ew", pady=(6, 0))
+            style="CardSubtitle.TLabel", wraplength=480,
+        ).grid(row=4, column=0, columnspan=2, sticky="ew", pady=(6, 0))
         self._draw_preview_placeholder()
 
-        output_card = ttk.LabelFrame(content, text="Output preview", padding=8)
-        output_card.grid(row=0, column=1, sticky="nsew", padx=8)
-        output_card.rowconfigure(0, weight=1)
-        output_card.columnconfigure(0, weight=1)
+        self.output_card = ttk.LabelFrame(content, text="Output preview", padding=8)
+        self.output_card.grid(row=0, column=1, sticky="nsew", padx=6)
+        self.output_card.rowconfigure(0, weight=1)
+        self.output_card.columnconfigure(0, weight=1)
         self.output_canvas = tk.Canvas(
-            output_card, background="#202b3b", highlightthickness=0, width=440, height=330
+            self.output_card, background="#202b3b", highlightthickness=0,
+            width=400, height=320,
         )
         self.output_canvas.grid(row=0, column=0, sticky="nsew")
         self.output_canvas.bind("<Configure>", self._redraw_output_preview)
+        self.output_canvas.bind("<ButtonPress-1>", self._canvas_edit_mouse_down)
+        self.output_canvas.bind("<B1-Motion>", self._canvas_edit_mouse_drag)
+        self.output_canvas.bind("<ButtonRelease-1>", self._canvas_edit_mouse_up)
         self._draw_output_placeholder()
 
         self.output_summary = tk.StringVar(value="No output preview generated yet.")
         ttk.Label(
-            output_card,
-            textvariable=self.output_summary,
-            style="CardSubtitle.TLabel",
-            wraplength=480,
-            justify="left",
-        ).grid(row=1, column=0, sticky="ew", pady=(8, 0))
+            self.output_card, textvariable=self.output_summary,
+            style="CardSubtitle.TLabel", wraplength=460, justify="left",
+        ).grid(row=1, column=0, sticky="ew", pady=(7, 0))
 
-        info_card = ttk.LabelFrame(content, text="Original image information", padding=12)
-        info_card.grid(row=0, column=2, sticky="nsew", padx=(8, 0))
-        info_card.configure(width=250)
+        # File information is scrollable and wraps long metadata strings.
+        info_card = ttk.LabelFrame(
+            content, text="Original image information", padding=6
+        )
+        info_card.grid(row=0, column=2, sticky="nsew", padx=(6, 0))
+        info_card.configure(width=228)
         info_card.grid_propagate(False)
         info_card.columnconfigure(0, weight=1)
+        info_card.rowconfigure(0, weight=1)
 
-        info_fields = [
+        info_body = ttk.Frame(info_card)
+        info_body.grid(row=0, column=0, sticky="nsew")
+        info_body.columnconfigure(0, weight=1)
+        info_body.rowconfigure(0, weight=1)
+        self.info_canvas = tk.Canvas(
+            info_body, highlightthickness=0, borderwidth=0, width=200
+        )
+        self.info_canvas.grid(row=0, column=0, sticky="nsew")
+        info_scrollbar = ttk.Scrollbar(
+            info_body, orient="vertical", command=self.info_canvas.yview
+        )
+        info_scrollbar.grid(row=0, column=1, sticky="ns")
+        self.info_canvas.configure(yscrollcommand=info_scrollbar.set)
+
+        info_inner = ttk.Frame(self.info_canvas)
+        self.info_window = self.info_canvas.create_window(
+            (0, 0), window=info_inner, anchor="nw"
+        )
+        info_inner.bind(
+            "<Configure>",
+            lambda _event: self.info_canvas.configure(
+                scrollregion=self.info_canvas.bbox("all")
+            ),
+        )
+        self.info_canvas.bind(
+            "<Configure>",
+            lambda event: self.info_canvas.itemconfigure(
+                self.info_window, width=event.width
+            ),
+        )
+        self.info_canvas.bind("<MouseWheel>", self._on_info_mousewheel)
+
+        for row, (label, key) in enumerate((
             ("File name", "filename"),
             ("Resolution", "resolution"),
             ("Megapixels", "megapixels"),
@@ -827,108 +906,183 @@ class PixelCalculatorApp:
             ("Frames", "frames"),
             ("DPI", "dpi"),
             ("File location", "path"),
-        ]
-        for row, (label, key) in enumerate(info_fields):
-            ttk.Label(info_card, text=label, style="Card.TLabel").grid(
-                row=row * 2, column=0, sticky="w", pady=(4 if row else 0, 1)
-            )
+        )):
+            ttk.Label(
+                info_inner, text=label, style="Card.TLabel",
+                font=("Segoe UI", 9, "bold"),
+            ).grid(row=row * 2, column=0, sticky="w",
+                   pady=(5 if row else 1, 1))
             variable = tk.StringVar(value="—")
             self.image_info_vars[key] = variable
             ttk.Label(
-                info_card, textvariable=variable, style="Card.TLabel",
-                wraplength=220, justify="left"
-            ).grid(row=row * 2 + 1, column=0, sticky="ew", pady=(0, 2))
+                info_inner, textvariable=variable, style="Card.TLabel",
+                wraplength=185, justify="left",
+            ).grid(row=row * 2 + 1, column=0, sticky="ew", pady=(0, 3))
 
-        settings_card = ttk.LabelFrame(outer, text="Output settings", padding=12)
-        settings_card.pack(fill="x", pady=(12, 0))
+        settings_card = ttk.LabelFrame(outer, text="Output settings", padding=10)
+        settings_card.pack(fill="x", pady=(10, 0))
 
         ttk.Label(settings_card, text="Size mode").grid(row=0, column=0, sticky="w")
         self.output_size_mode_combo = ttk.Combobox(
             settings_card, textvariable=self.output_size_mode,
             values=["Target megapixels", "Exact dimensions"],
-            state="readonly", width=19,
+            state="readonly", width=18,
         )
-        self.output_size_mode_combo.grid(row=1, column=0, sticky="ew", padx=(0, 10))
+        self.output_size_mode_combo.grid(row=1, column=0, sticky="ew", padx=(0, 8))
         self.output_size_mode_combo.bind(
             "<<ComboboxSelected>>", self._toggle_output_size_mode
         )
 
         ttk.Label(settings_card, text="Target MP").grid(row=0, column=1, sticky="w")
         self.output_mp_entry = ttk.Entry(
-            settings_card, textvariable=self.output_target_megapixels, width=12
+            settings_card, textvariable=self.output_target_megapixels, width=10
         )
-        self.output_mp_entry.grid(row=1, column=1, sticky="ew", padx=(0, 10))
+        self.output_mp_entry.grid(row=1, column=1, sticky="ew", padx=(0, 8))
 
         ttk.Label(settings_card, text="Width (px)").grid(row=0, column=2, sticky="w")
         self.output_width_entry = ttk.Entry(
-            settings_card, textvariable=self.output_target_width, width=12
+            settings_card, textvariable=self.output_target_width, width=10
         )
-        self.output_width_entry.grid(row=1, column=2, sticky="ew", padx=(0, 10))
+        self.output_width_entry.grid(row=1, column=2, sticky="ew", padx=(0, 8))
 
         ttk.Label(settings_card, text="Height (px)").grid(row=0, column=3, sticky="w")
         self.output_height_entry = ttk.Entry(
-            settings_card, textvariable=self.output_target_height, width=12
+            settings_card, textvariable=self.output_target_height, width=10
         )
-        self.output_height_entry.grid(row=1, column=3, sticky="ew", padx=(0, 10))
+        self.output_height_entry.grid(row=1, column=3, sticky="ew")
 
-        ttk.Label(settings_card, text="Aspect ratio (MP mode)").grid(
-            row=0, column=4, sticky="w"
+        ttk.Label(settings_card, text="Aspect ratio").grid(
+            row=2, column=0, sticky="w", pady=(7, 0)
         )
         self.output_ratio_combo = ttk.Combobox(
             settings_card, textvariable=self.output_ratio,
-            values=RATIO_CHOICES, state="readonly", width=13,
+            values=RATIO_CHOICES, state="readonly", width=12,
         )
-        self.output_ratio_combo.grid(row=1, column=4, sticky="ew", padx=(0, 10))
+        self.output_ratio_combo.grid(row=3, column=0, sticky="ew", padx=(0, 8))
         self.output_ratio_combo.bind(
             "<<ComboboxSelected>>", self._on_output_ratio_selected
         )
 
-        ttk.Label(settings_card, text="Custom ratio").grid(row=0, column=5, sticky="w")
+        ttk.Label(settings_card, text="Custom ratio").grid(
+            row=2, column=1, sticky="w", pady=(7, 0)
+        )
         self.output_custom_ratio_entry = ttk.Entry(
             settings_card, textvariable=self.output_custom_ratio, width=10
         )
-        self.output_custom_ratio_entry.grid(row=1, column=5, sticky="ew", padx=(0, 10))
+        self.output_custom_ratio_entry.grid(row=3, column=1, sticky="ew", padx=(0, 8))
 
-        ttk.Label(settings_card, text="Divisible by (snaps exact sizes)").grid(row=0, column=6, sticky="w")
-        ttk.Label(settings_card, text="Save format").grid(row=0, column=7, sticky="w")
+        ttk.Label(settings_card, text="Divisible by").grid(
+            row=2, column=2, sticky="w", pady=(7, 0)
+        )
         self.output_divisibility_combo = ttk.Combobox(
             settings_card, textvariable=self.output_divisibility,
-            values=IMAGE_DIVISIBILITY_CHOICES, state="readonly", width=8,
+            values=IMAGE_DIVISIBILITY_CHOICES, state="readonly", width=9,
         )
-        self.output_divisibility_combo.grid(row=1, column=6, sticky="ew", padx=(0, 10))
+        self.output_divisibility_combo.grid(row=3, column=2, sticky="ew", padx=(0, 8))
+        self.output_divisibility_combo.bind(
+            "<<ComboboxSelected>>", self._mark_output_settings_dirty
+        )
 
+        ttk.Label(settings_card, text="Fit mode").grid(
+            row=2, column=3, sticky="w", pady=(7, 0)
+        )
+        self.output_fit_combo = ttk.Combobox(
+            settings_card, textvariable=self.output_fit_mode,
+            values=IMAGE_FIT_MODES, state="readonly", width=13,
+        )
+        self.output_fit_combo.grid(row=3, column=3, sticky="ew", padx=(0, 8))
+        self.output_fit_combo.bind(
+            "<<ComboboxSelected>>", self._mark_output_settings_dirty
+        )
+
+        ttk.Label(settings_card, text="Save format").grid(
+            row=2, column=4, sticky="w", pady=(7, 0)
+        )
         self.output_format_combo = ttk.Combobox(
             settings_card, textvariable=self.output_format,
             values=["PNG", "JPEG"], state="readonly", width=8,
         )
-        self.output_format_combo.grid(row=1, column=7, sticky="ew")
+        self.output_format_combo.grid(row=3, column=4, sticky="ew")
+        for column in range(5):
+            settings_card.columnconfigure(column, weight=1)
 
-        ttk.Label(settings_card, text="Fit method").grid(row=2, column=0, sticky="w", pady=(10, 0))
-        self.output_fit_combo = ttk.Combobox(
-            settings_card, textvariable=self.output_fit_mode,
-            values=IMAGE_FIT_MODES, state="readonly", width=19,
-        )
-        self.output_fit_combo.grid(row=3, column=0, columnspan=2, sticky="ew", padx=(0, 10))
-
+        self.workflow_actions = ttk.Frame(outer)
+        self.workflow_actions.pack(fill="x", pady=(7, 0))
+        self.resolution_actions = ttk.Frame(self.workflow_actions)
         self.generate_preview_button = ttk.Button(
-            settings_card, text="Generate output preview",
+            self.resolution_actions, text="Generate output preview",
             style="Accent.TButton", command=self.generate_output_preview,
         )
-        self.generate_preview_button.grid(
-            row=3, column=2, columnspan=2, sticky="ew", padx=(0, 10)
+        self.generate_preview_button.pack(side="left")
+
+        self.canvas_actions = ttk.Frame(self.workflow_actions)
+        ttk.Label(self.canvas_actions, text="Background").pack(side="left", padx=(0, 4))
+        self.edit_background_combo = ttk.Combobox(
+            self.canvas_actions, textvariable=self.edit_background,
+            values=["Transparent", "White"], state="readonly", width=12,
+        )
+        self.edit_background_combo.pack(side="left", padx=(0, 8))
+        self.edit_background_combo.bind(
+            "<<ComboboxSelected>>", lambda _event: self._redraw_output_preview()
         )
         ttk.Button(
-            settings_card, text="Reset output settings",
-            command=self.reset_output_settings,
-        ).grid(row=3, column=4, columnspan=3, sticky="ew", padx=(0, 10))
-        self.save_output_button = ttk.Button(
-            settings_card, text="Save output…",
-            command=self.save_output_image, state="disabled",
+            self.canvas_actions, text="Create blank canvas",
+            style="Accent.TButton", command=self.create_blank_canvas,
+        ).pack(side="left", padx=(0, 6))
+        self.import_selection_button = ttk.Button(
+            self.canvas_actions, text="Import selection",
+            command=self.import_selection_to_canvas, state="disabled",
         )
-        self.save_output_button.grid(row=3, column=7, sticky="ew")
+        self.import_selection_button.pack(side="left", padx=(0, 8))
 
-        for column in range(8):
-            settings_card.columnconfigure(column, weight=1)
+        ttk.Label(self.canvas_actions, text="Tool").pack(side="left", padx=(0, 4))
+        self.edit_tool_combo = ttk.Combobox(
+            self.canvas_actions, textvariable=self.edit_tool,
+            values=["Move", "Eraser", "Pen"], state="readonly", width=9,
+        )
+        self.edit_tool_combo.pack(side="left", padx=(0, 8))
+        ttk.Label(self.canvas_actions, text="Brush px").pack(side="left", padx=(0, 3))
+        self.edit_brush_spinbox = ttk.Spinbox(
+            self.canvas_actions, textvariable=self.edit_brush_size,
+            from_=1, to=500, increment=1, width=5,
+        )
+        self.edit_brush_spinbox.pack(side="left", padx=(0, 8))
+        ttk.Button(
+            self.canvas_actions, text="Scale −",
+            command=lambda: self.scale_imported_object(0.9),
+        ).pack(side="left", padx=(0, 3))
+        ttk.Button(
+            self.canvas_actions, text="Scale +",
+            command=lambda: self.scale_imported_object(1.1),
+        ).pack(side="left", padx=(0, 5))
+        ttk.Button(
+            self.canvas_actions, text="↶ Rotate",
+            command=lambda: self.rotate_imported_object(-15),
+        ).pack(side="left", padx=(0, 3))
+        ttk.Button(
+            self.canvas_actions, text="Rotate ↷",
+            command=lambda: self.rotate_imported_object(15),
+        ).pack(side="left", padx=(0, 5))
+        ttk.Button(
+            self.canvas_actions, text="Remove object",
+            command=self.remove_imported_object,
+        ).pack(side="left", padx=(0, 4))
+        ttk.Button(
+            self.canvas_actions, text="Clear pen",
+            command=self.clear_canvas_drawing,
+        ).pack(side="left")
+
+        self.output_save_bar = ttk.Frame(outer)
+        self.save_output_button = ttk.Button(
+            self.output_save_bar, text="Save output…",
+            style="Accent.TButton", command=self.save_output_image,
+            state="disabled",
+        )
+        self.save_output_button.pack(side="left")
+        ttk.Button(
+            self.output_save_bar, text="Reset output settings",
+            command=self.reset_output_settings,
+        ).pack(side="left", padx=(7, 0))
 
         self.image_status = tk.StringVar(
             value=(
@@ -940,29 +1094,60 @@ class PixelCalculatorApp:
         ttk.Label(
             outer, textvariable=self.image_status, style="Subtitle.TLabel",
             wraplength=1200,
-        ).pack(anchor="w", pady=(8, 0))
+        ).pack(anchor="w", pady=(7, 0))
 
         self._toggle_output_size_mode()
         if self.drag_drop_enabled:
             self._register_drop_target(self.preview_canvas)
             self._register_drop_target(source_card)
-
         if not PIL_AVAILABLE:
             self.image_status.set(
                 "Image preview and processing need Pillow. The calculator still works; use the packaged Windows build for the Image Editor."
             )
-
-        # Changing a setting marks the current output preview as outdated.
         for entry in (
             self.output_mp_entry, self.output_width_entry,
             self.output_height_entry, self.output_custom_ratio_entry,
         ):
             entry.bind("<KeyRelease>", self._mark_output_settings_dirty)
             entry.bind("<Return>", self._mark_output_settings_dirty)
-        for combo in (
-            self.output_divisibility_combo, self.output_fit_combo,
-        ):
-            combo.bind("<<ComboboxSelected>>", self._mark_output_settings_dirty)
+
+        self.set_image_workflow("resolution")
+
+    def _on_info_mousewheel(self, event) -> str:
+        if getattr(event, "delta", 0):
+            self.info_canvas.yview_scroll(int(-event.delta / 120), "units")
+        return "break"
+
+    def set_image_workflow(self, workflow: str) -> None:
+        self.image_workflow = "canvas" if workflow == "canvas" else "resolution"
+        is_canvas = self.image_workflow == "canvas"
+        self.resolution_workflow_button.configure(
+            style="Nav.TButton" if is_canvas else "NavActive.TButton"
+        )
+        self.canvas_workflow_button.configure(
+            style="NavActive.TButton" if is_canvas else "Nav.TButton"
+        )
+        if is_canvas:
+            self.selection_toolbar.grid()
+            self.resolution_actions.pack_forget()
+            self.canvas_actions.pack(fill="x")
+            self.output_fit_combo.configure(state="disabled")
+            self.output_save_bar.pack(fill="x", pady=(5, 0))
+            self.output_card.configure(text="Canvas preview")
+            self.image_status.set(
+                "Canvas Editing: choose the final canvas size, create it, select an area in the source, then import it."
+            )
+        else:
+            self.selection_toolbar.grid_remove()
+            self.canvas_actions.pack_forget()
+            self.resolution_actions.pack(fill="x")
+            self.output_fit_combo.configure(state="readonly")
+            self.output_save_bar.pack(fill="x", pady=(5, 0))
+            self.output_card.configure(text="Output preview")
+            self.image_status.set(
+                "Resolution Change: load an image, choose output settings, generate a preview, and save."
+            )
+        self._redraw_output_preview()
 
     def _register_drop_target(self, widget: tk.Widget) -> None:
         if not self.drag_drop_enabled:
