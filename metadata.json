@@ -1,0 +1,5 @@
+{
+  "name": "Advanced Pixel Resolution Calculator",
+  "description": "A lightweight, offline utility for planning image dimensions and preparing reference images for image-generation workflows.",
+  "requestFramePermissions": []
+}
